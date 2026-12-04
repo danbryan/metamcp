@@ -38,6 +38,7 @@ import { GATEWAY_CAPABILITIES } from "./gateway-capabilities";
 import { requestWithSessionRecovery } from "./list-handler-recovery";
 import { mcpServerPool } from "./mcp-server-pool";
 import { createAuditingMiddleware } from "./metamcp-middleware/auditing.functional";
+import { createDoneGateCallToolMiddleware } from "./metamcp-middleware/done-gate.functional";
 import {
   createFilterCallToolMiddleware,
   createFilterListToolsMiddleware,
@@ -832,6 +833,9 @@ export const createServer = async (
       customErrorMessage: (toolName, reason) =>
         `Access denied to tool "${toolName}": ${reason}`,
     }),
+    // Templated OPS tickets reach Done only with a passing judge verdict.
+    // Inside the filter so its own Linear reads are not filtered or audited.
+    createDoneGateCallToolMiddleware(),
     createToolOverridesCallToolMiddleware({ cacheEnabled: true }),
     // Add more middleware here as needed
     // createAuthorizationMiddleware(),

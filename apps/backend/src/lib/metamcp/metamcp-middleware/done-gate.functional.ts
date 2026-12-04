@@ -349,7 +349,7 @@ export function createDoneGateCallToolMiddleware(
               config.key,
             );
           } else {
-            logger.warn(
+            logger.error(
               `${label}: OPS_VERDICT_HMAC_KEY is not set, no verdict can be trusted`,
             );
           }
@@ -389,7 +389,7 @@ export function createDoneGateCallToolMiddleware(
             isError: true,
           };
         }
-        logger.warn(
+        logger.error(
           `${label}: verdict lookup failed, passing through (report-only)`,
           error,
         );
@@ -398,13 +398,14 @@ export function createDoneGateCallToolMiddleware(
 
       if (!refusals.length) return handler(request, context);
       const text = refusalText(refusals, inReview);
+      // info and error reach the pod log at LOG_LEVEL=info; warn does not.
       if (config.mode === "report") {
-        logger.warn(
+        logger.info(
           `${label}: would refuse (report-only): ${text.replace(/\n/g, " | ")}`,
         );
         return handler(request, context);
       }
-      logger.warn(`${label}: refused: ${text.replace(/\n/g, " | ")}`);
+      logger.info(`${label}: refused: ${text.replace(/\n/g, " | ")}`);
       return { content: [{ type: "text", text }], isError: true };
     };
   };

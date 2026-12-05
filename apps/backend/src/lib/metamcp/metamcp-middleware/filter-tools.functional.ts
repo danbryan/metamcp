@@ -4,11 +4,8 @@ import { and, eq } from "drizzle-orm";
 import logger from "@/utils/logger";
 
 import { db } from "../../../db/index";
-import {
-  mcpServersTable,
-  namespaceToolMappingsTable,
-  toolsTable,
-} from "../../../db/schema";
+import { mcpServersRepository } from "../../../db/repositories/mcp-servers.repo";
+import { namespaceToolMappingsTable, toolsTable } from "../../../db/schema";
 import { parseToolName } from "../tool-name-parser";
 import { markRefused } from "./access-log.functional";
 import {
@@ -147,16 +144,18 @@ async function getToolStatus(
 // parseToolName is now imported from shared utility
 
 /**
- * Get server UUID by name
+ * Get the UUID of the server this namespace serves under the tool's server
+ * prefix. Scoped to the namespace because several servers can share a name.
  */
-async function getServerUuidByName(serverName: string): Promise<string | null> {
+async function getServerUuidByName(
+  namespaceUuid: string,
+  serverName: string,
+): Promise<string | null> {
   try {
-    const [server] = await db
-      .select({ uuid: mcpServersTable.uuid })
-      .from(mcpServersTable)
-      .where(eq(mcpServersTable.name, serverName));
-
-    return server?.uuid || null;
+    return await mcpServersRepository.findUuidByNameInNamespace(
+      serverName,
+      namespaceUuid,
+    );
   } catch (error) {
     logger.error(`Error fetching server UUID for ${serverName}:`, error);
     return null;
@@ -187,7 +186,10 @@ async function filterActiveTools(
           return;
         }
 
-        const serverUuid = await getServerUuidByName(parsed.serverName);
+        const serverUuid = await getServerUuidByName(
+          namespaceUuid,
+          parsed.serverName,
+        );
         if (!serverUuid) {
           // If server not found, include the tool (fallback behavior)
           activeTools.push(tool);
@@ -313,7 +315,10 @@ export function createFilterCallToolMiddleware(
       // For now, let's extract it from the tool name format
       const parsed = parseToolName(toolName);
       if (parsed) {
-        const serverUuid = await getServerUuidByName(parsed.serverName);
+        const serverUuid = await getServerUuidByName(
+          context.namespaceUuid,
+          parsed.serverName,
+        );
         if (serverUuid) {
           const { allowed, reason } = await isToolAllowed(
             toolName,

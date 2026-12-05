@@ -4,17 +4,18 @@ import { and, eq } from "drizzle-orm";
 import logger from "@/utils/logger";
 
 import { db } from "../../../db/index";
+import { mcpServersRepository } from "../../../db/repositories/mcp-servers.repo";
 import {
   mcpServersTable,
   namespaceToolMappingsTable,
   toolsTable,
 } from "../../../db/schema";
-import { parseToolName } from "../tool-name-parser";
 import {
   FantasticalPolicyError,
   isAllowedFantasticalQualifiedName,
   isReservedFantasticalName,
 } from "../server-tool-policy";
+import { parseToolName } from "../tool-name-parser";
 import {
   CallToolMiddleware,
   ListToolsMiddleware,
@@ -215,13 +216,14 @@ async function getToolOverrides(
   }
 
   try {
-    // Get server UUID by name
-    const [server] = await db
-      .select({ uuid: mcpServersTable.uuid })
-      .from(mcpServersTable)
-      .where(eq(mcpServersTable.name, serverName));
+    // The server this namespace serves under that name; several servers can
+    // share one (each role namespace has its own `linear`)
+    const serverUuid = await mcpServersRepository.findUuidByNameInNamespace(
+      serverName,
+      namespaceUuid,
+    );
 
-    if (!server) {
+    if (!serverUuid) {
       return null;
     }
 
@@ -242,7 +244,7 @@ async function getToolOverrides(
         and(
           eq(namespaceToolMappingsTable.namespace_uuid, namespaceUuid),
           eq(toolsTable.name, toolName),
-          eq(namespaceToolMappingsTable.mcp_server_uuid, server.uuid),
+          eq(namespaceToolMappingsTable.mcp_server_uuid, serverUuid),
         ),
       );
 
@@ -439,7 +441,8 @@ export async function mapOverrideNameToOriginal(
     }
   }
 
-  // If not found in cache or cache disabled, query database
+  // If not found in cache or cache disabled, query database. Already scoped:
+  // the server comes from this namespace's own tool mapping, not the name.
   try {
     const [toolMapping] = await db
       .select({

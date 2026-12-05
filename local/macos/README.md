@@ -53,6 +53,15 @@ npm install --ignore-scripts --save-exact @kkaminsk/linear-mcp@1.0.0
 npm audit --omit=dev
 ```
 
+A server row that sets `LINEAR_CLIENT_ID` and `LINEAR_CLIENT_SECRET` (the
+per-role `linear` rows) runs as that Linear OAuth app's own user instead. The
+wrapper mints a client-credentials token (scope `LINEAR_OAUTH_SCOPE`, default
+`read,write`) before the package loads, re-mints it in process after two thirds
+of its 30-day life, and shares it between processes through a 0600 file in the
+temp directory (`LINEAR_TOKEN_CACHE=off` disables that). A half-set pair or an
+unsubstituted `${VAR}` refuses to start. Rows with neither variable behave as
+before. Tests: `node --test local/macos/linear-mcp-serve.test.mjs`.
+
 Do not invoke the package's `.bin/linear-mcp` symlink. Version 1.0.0's main-module
 check does not recognize that symlink name and exits without starting the MCP
 server; the wrapper imports and runs the packaged entry point directly.

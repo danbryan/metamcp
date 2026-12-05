@@ -11,7 +11,7 @@ import { z } from "zod";
 import logger from "@/utils/logger";
 
 import { db } from "../index";
-import { mcpServersTable } from "../schema";
+import { mcpServersTable, namespaceServerMappingsTable } from "../schema";
 
 // Helper function to handle PostgreSQL errors
 function handleDatabaseError(
@@ -127,6 +127,9 @@ export class McpServersRepository {
     return server;
   }
 
+  // Global by-name lookup. Names are unique per owner only, so several public
+  // rows can share one (the per-role `linear` servers). Lookups made for a
+  // namespace use findUuidByNameInNamespace instead.
   async findByName(name: string): Promise<DatabaseMcpServer | undefined> {
     const [server] = await db
       .select()
@@ -135,6 +138,38 @@ export class McpServersRepository {
       .limit(1);
 
     return server;
+  }
+
+  // The server a namespace serves under this name, resolved through that
+  // namespace's server mappings. Tool names carry only the server name, and
+  // role namespaces each map their own row named like another namespace's
+  // (every role's `linear`), so a name alone does not identify a server.
+  async findUuidByNameInNamespace(
+    name: string,
+    namespaceUuid: string,
+  ): Promise<string | null> {
+    const rows = await db
+      .select({ uuid: mcpServersTable.uuid })
+      .from(mcpServersTable)
+      .innerJoin(
+        namespaceServerMappingsTable,
+        eq(namespaceServerMappingsTable.mcp_server_uuid, mcpServersTable.uuid),
+      )
+      .where(
+        and(
+          eq(namespaceServerMappingsTable.namespace_uuid, namespaceUuid),
+          eq(mcpServersTable.name, name),
+        ),
+      );
+
+    if (rows.length > 1) {
+      // Only reachable when one namespace maps two same-named servers (a
+      // public and a user-owned one); their tool names would collide anyway.
+      logger.warn(
+        `Namespace ${namespaceUuid} maps ${rows.length} servers named "${name}"; using ${rows[0].uuid}`,
+      );
+    }
+    return rows[0]?.uuid ?? null;
   }
 
   // Find server by name within user scope (for uniqueness checks)

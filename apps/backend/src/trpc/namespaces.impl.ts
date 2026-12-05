@@ -768,15 +768,18 @@ export const namespacesImplementations = {
       > = {};
 
       for (const parsedTool of parsedTools) {
-        // Find server by name - first try exact match
-        let server = await mcpServersRepository.findByName(
+        // Find the server this namespace serves under that name - first try
+        // exact match. Scoped to the namespace: several servers can share a
+        // name (each role namespace maps its own `linear`).
+        let serverUuid = await mcpServersRepository.findUuidByNameInNamespace(
           parsedTool.serverName,
+          input.namespaceUuid,
         );
 
         // If exact match fails, try to handle nested MetaMCP scenarios
         // For nested MetaMCP, tool names may be in format "ParentServer__ChildServer__tool"
         // but we need to find the actual "ParentServer" in the database
-        if (!server && parsedTool.serverName.includes("__")) {
+        if (!serverUuid && parsedTool.serverName.includes("__")) {
           // Try the first part before the first "__" (this would be the actual server)
           const firstDoubleUnderscoreIndex =
             parsedTool.serverName.indexOf("__");
@@ -785,9 +788,12 @@ export const namespacesImplementations = {
             firstDoubleUnderscoreIndex,
           );
 
-          server = await mcpServersRepository.findByName(actualServerName);
+          serverUuid = await mcpServersRepository.findUuidByNameInNamespace(
+            actualServerName,
+            input.namespaceUuid,
+          );
 
-          if (server) {
+          if (serverUuid) {
             logger.info(
               `Found nested MetaMCP server mapping: "${parsedTool.serverName}" -> "${actualServerName}"`,
             );
@@ -800,16 +806,16 @@ export const namespacesImplementations = {
           }
         }
 
-        if (!server) {
+        if (!serverUuid) {
           logger.warn(
-            `Server "${parsedTool.serverName}" not found in database, skipping tool "${parsedTool.toolName}"`,
+            `Server "${parsedTool.serverName}" not found in this namespace, skipping tool "${parsedTool.toolName}"`,
           );
           continue;
         }
 
         if (!toolsByServerName[parsedTool.serverName]) {
           toolsByServerName[parsedTool.serverName] = {
-            serverUuid: server.uuid,
+            serverUuid,
             tools: [],
           };
         }

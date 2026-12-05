@@ -12,6 +12,12 @@
  * Modes (OPS_DONE_GATE_MODE): "report" (default) logs what would have been
  * refused and refuses nothing; "enforce" refuses, and also refuses when the
  * verdict cannot be read; "off" skips the gate.
+ *
+ * Judge identity (OPS_DONE_GATE_JUDGE_KEYS, comma-separated API key names or
+ * key uuids): when set, only a call authenticated with one of those keys may
+ * move a templated ticket to a completed state, and it still needs a passing
+ * verdict. Any other caller is refused (enforce) or logged as would-refuse
+ * (report) whatever its comments say. Unset keeps the verdict check alone.
  */
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
@@ -23,6 +29,7 @@ import {
 import logger from "@/utils/logger";
 
 import { parseToolName } from "../tool-name-parser";
+import { markRefused } from "./access-log.functional";
 import {
   CallToolHandler,
   CallToolMiddleware,
@@ -36,6 +43,8 @@ export interface DoneGateConfig {
   key: string | null;
   teams: string[];
   titles: string[];
+  // API key names or uuids allowed to set Done; null or absent means any caller.
+  judgeKeys?: string[] | null;
 }
 
 // Title suffixes of the OPS ticket templates in the vault
@@ -81,6 +90,39 @@ export function doneGateConfigFromEnv(
     key: env.OPS_VERDICT_HMAC_KEY || null,
     teams: list(env.OPS_DONE_GATE_TEAMS, ",", ["OPS"]),
     titles: list(env.OPS_DONE_GATE_TITLES, "|", DEFAULT_TEMPLATE_TITLES),
+    judgeKeys: (() => {
+      const keys = list(env.OPS_DONE_GATE_JUDGE_KEYS, ",", []);
+      return keys.length ? keys : null;
+    })(),
+  };
+}
+
+/** Whether this call came from a judge key. Always true when no list is set. */
+export function isJudgeCaller(
+  context: Pick<
+    MetaMCPHandlerContext,
+    "clientMethod" | "clientName" | "clientId"
+  >,
+  config: Pick<DoneGateConfig, "judgeKeys">,
+): boolean {
+  if (!config.judgeKeys) return true;
+  if (context.clientMethod !== "api_key") return false;
+  return config.judgeKeys.some(
+    (k) => k === context.clientName || k === context.clientId,
+  );
+}
+
+/** The refusal for a non-judge caller when judge keys are configured. */
+export function judgeOnlyRefusal(
+  context: Pick<MetaMCPHandlerContext, "clientName" | "clientRole">,
+): GateDecision {
+  const who = context.clientName
+    ? `key "${context.clientName}"${context.clientRole && context.clientRole !== context.clientName ? ` (role ${context.clientRole})` : ""}`
+    : "an unidentified caller";
+  return {
+    action: "refuse",
+    why: `only the judge may move it to a completed state, and this call came from ${who}`,
+    failing: [],
   };
 }
 
@@ -313,9 +355,21 @@ export function createDoneGateCallToolMiddleware(
         return rows;
       };
 
-      const label = `[done-gate ${config.mode}] ${request.params.name} ${change.ids.join(",")}`;
+      const label = `[done-gate ${config.mode}] ${request.params.name} ${change.ids.join(",")} by ${context.clientName ?? "unknown"}`;
       const refusals: Array<{ issue: GateIssue; decision: GateDecision }> = [];
       let inReview: StateRow | null = null;
+      const judge = isJudgeCaller(context, config);
+      const findInReview = async (teamId: string | undefined) => {
+        if (inReview || !teamId) return;
+        // Team-scoped, so the agent gets the In Review id of its own team.
+        const team = await call("list_workflow_states", {
+          teamId,
+          first: 100,
+        }).catch(() => null);
+        inReview =
+          (team?.states || []).find((s: StateRow) => s.name === "In Review") ||
+          null;
+      };
       try {
         const want = (change.stateId ?? change.stateName ?? "").toLowerCase();
         const match = (s: StateRow) =>
@@ -338,6 +392,11 @@ export function createDoneGateCallToolMiddleware(
             description: change.newDescription ?? raw.description ?? "",
           };
           if (!isTemplated(issue, config)) continue;
+          if (!judge) {
+            refusals.push({ issue, decision: judgeOnlyRefusal(context) });
+            await findInReview(raw.team?.id);
+            continue;
+          }
           let verdicts: Verdict[] = [];
           if (config.key) {
             const c = await call("get_issue_comments", {
@@ -356,17 +415,7 @@ export function createDoneGateCallToolMiddleware(
           const decision = decideDone(issue, verdicts, config);
           if (decision.action === "refuse") {
             refusals.push({ issue, decision });
-            if (!inReview && raw.team?.id) {
-              // Team-scoped, so the agent gets the In Review id of its own team.
-              const team = await call("list_workflow_states", {
-                teamId: raw.team.id,
-                first: 100,
-              }).catch(() => null);
-              inReview =
-                (team?.states || []).find(
-                  (s: StateRow) => s.name === "In Review",
-                ) || null;
-            }
+            await findInReview(raw.team?.id);
           } else {
             logger.info(
               `${label}: allowed ${issue.identifier}, ${decision.why}`,
@@ -376,7 +425,7 @@ export function createDoneGateCallToolMiddleware(
       } catch (error) {
         if (config.mode === "enforce") {
           logger.error(`${label}: verdict lookup failed, refusing`, error);
-          return {
+          return markRefused({
             content: [
               {
                 type: "text",
@@ -387,7 +436,7 @@ export function createDoneGateCallToolMiddleware(
               },
             ],
             isError: true,
-          };
+          });
         }
         logger.error(
           `${label}: verdict lookup failed, passing through (report-only)`,
@@ -406,7 +455,7 @@ export function createDoneGateCallToolMiddleware(
         return handler(request, context);
       }
       logger.info(`${label}: refused: ${text.replace(/\n/g, " | ")}`);
-      return { content: [{ type: "text", text }], isError: true };
+      return markRefused({ content: [{ type: "text", text }], isError: true });
     };
   };
 }

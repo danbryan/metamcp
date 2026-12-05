@@ -1,6 +1,7 @@
 import { CallToolRequest } from "@modelcontextprotocol/sdk/types.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { isRefused } from "./access-log.functional";
 import {
   clearDoneGateCache,
   createDoneGateCallToolMiddleware,
@@ -8,6 +9,7 @@ import {
   descriptionHash,
   DoneGateConfig,
   doneGateConfigFromEnv,
+  isJudgeCaller,
   readVerdicts,
   signPayload,
 } from "./done-gate.functional";
@@ -282,5 +284,115 @@ describe("done gate", () => {
   it("reads only correctly signed verdict lines", () => {
     expect(readVerdicts([verdictComment()], KEY)).toHaveLength(1);
     expect(readVerdicts([verdictComment()], "wrong")).toHaveLength(0);
+  });
+});
+
+describe("done gate judge keys", () => {
+  const JUDGE_UUID = "66666666-6666-4666-8666-666666666666";
+  const judgeCtx: MetaMCPHandlerContext = {
+    ...context,
+    clientMethod: "api_key",
+    clientName: "ops-judge",
+    clientId: JUDGE_UUID,
+    clientRole: "judge",
+  };
+  const workerCtx: MetaMCPHandlerContext = {
+    ...context,
+    clientMethod: "api_key",
+    clientName: "ops-worker",
+    clientId: "77777777-7777-4777-8777-777777777777",
+    clientRole: "worker",
+  };
+  const judged = (over: Partial<DoneGateConfig> = {}) =>
+    config({ judgeKeys: ["ops-judge"], ...over });
+
+  it("lets the judge key set Done with a passing verdict", async () => {
+    const h = linear(issue(), [verdictComment()]);
+    const r = await gate(judged())(h)(toDone(), judgeCtx);
+    expect(r.isError).toBeUndefined();
+    expect(updated(h)).toBe(true);
+  });
+
+  it("still holds the judge key to the verdict", async () => {
+    const h = linear(issue(), []);
+    const r = await gate(judged())(h)(toDone(), judgeCtx);
+    expect(r.isError).toBe(true);
+    expect((r.content[0] as { text: string }).text).toContain(
+      "no judge verdict yet",
+    );
+  });
+
+  it("refuses a worker key even with a passing signed verdict, and marks it refused", async () => {
+    const h = linear(issue(), [verdictComment()]);
+    const r = await gate(judged())(h)(toDone(), workerCtx);
+    expect(r.isError).toBe(true);
+    expect(isRefused(r)).toBe(true);
+    const msg = (r.content[0] as { text: string }).text;
+    expect(msg).toContain("only the judge may move it to a completed state");
+    expect(msg).toContain('key "ops-worker" (role worker)');
+    expect(msg).toContain("In Review (stateId st-review)");
+    expect(updated(h)).toBe(false);
+    // A non-judge is refused without reading verdict comments.
+    expect(h.mock.calls.map((c) => c[0].params.name)).not.toContain(
+      "linear__get_issue_comments",
+    );
+  });
+
+  it("refuses an unidentified caller and an OAuth user whose name matches", async () => {
+    for (const ctx of [
+      context,
+      { ...context, clientMethod: "oauth" as const, clientName: "ops-judge" },
+    ]) {
+      clearDoneGateCache();
+      const h = linear(issue(), [verdictComment()]);
+      const r = await gate(judged())(h)(toDone(), ctx);
+      expect(r.isError).toBe(true);
+      expect(updated(h)).toBe(false);
+    }
+  });
+
+  it("only logs a worker's Done in report mode", async () => {
+    const h = linear(issue(), [verdictComment()]);
+    const r = await gate(judged({ mode: "report" }))(h)(toDone(), workerCtx);
+    expect(r.isError).toBeUndefined();
+    expect(updated(h)).toBe(true);
+  });
+
+  it("leaves untemplated tickets and non-Done moves open to workers", async () => {
+    const adHoc = linear(issue({ title: "Renew registered agent" }));
+    expect(
+      (await gate(judged())(adHoc)(toDone(), workerCtx)).isError,
+    ).toBeUndefined();
+    const review = linear(issue(), []);
+    expect(
+      (await gate(judged())(review)(toDone("st-review"), workerCtx)).isError,
+    ).toBeUndefined();
+    expect(updated(review)).toBe(true);
+  });
+
+  it("keeps today's behaviour when no judge keys are set", async () => {
+    const h = linear(issue(), [verdictComment()]);
+    const r = await gate(config())(h)(toDone(), workerCtx);
+    expect(r.isError).toBeUndefined();
+    expect(updated(h)).toBe(true);
+    expect(isJudgeCaller(context, { judgeKeys: null })).toBe(true);
+    expect(isJudgeCaller(context, {})).toBe(true);
+  });
+
+  it("matches a judge by key name or key uuid", () => {
+    expect(isJudgeCaller(judgeCtx, { judgeKeys: [JUDGE_UUID] })).toBe(true);
+    expect(isJudgeCaller(judgeCtx, { judgeKeys: ["ops-judge"] })).toBe(true);
+    expect(isJudgeCaller(workerCtx, { judgeKeys: ["ops-judge"] })).toBe(false);
+  });
+
+  it("reads OPS_DONE_GATE_JUDGE_KEYS as a comma list, unset or blank as none", () => {
+    expect(doneGateConfigFromEnv({}).judgeKeys).toBeNull();
+    expect(
+      doneGateConfigFromEnv({ OPS_DONE_GATE_JUDGE_KEYS: " , " }).judgeKeys,
+    ).toBeNull();
+    expect(
+      doneGateConfigFromEnv({ OPS_DONE_GATE_JUDGE_KEYS: "ops-judge, judge 2" })
+        .judgeKeys,
+    ).toEqual(["ops-judge", "judge 2"]);
   });
 });

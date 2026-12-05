@@ -141,6 +141,13 @@
       "when": 1783814400000,
       "tag": "0019_tool_call_audit",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1783900800000,
+      "tag": "0020_api_key_endpoint_binding",
+      "breakpoints": true
     }
   ]
 }

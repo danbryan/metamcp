@@ -37,6 +37,8 @@ export class ApiKeysRepository {
         key: key,
         user_id: input.user_id,
         is_active: input.is_active ?? true,
+        allowed_endpoints: input.allowed_endpoints ?? null,
+        role: input.role ?? null,
       })
       .returning({
         uuid: apiKeysTable.uuid,
@@ -79,6 +81,8 @@ export class ApiKeysRepository {
         created_at: apiKeysTable.created_at,
         is_active: apiKeysTable.is_active,
         user_id: apiKeysTable.user_id,
+        allowed_endpoints: apiKeysTable.allowed_endpoints,
+        role: apiKeysTable.role,
       })
       .from(apiKeysTable)
       .orderBy(desc(apiKeysTable.created_at));
@@ -94,6 +98,8 @@ export class ApiKeysRepository {
         created_at: apiKeysTable.created_at,
         is_active: apiKeysTable.is_active,
         user_id: apiKeysTable.user_id,
+        allowed_endpoints: apiKeysTable.allowed_endpoints,
+        role: apiKeysTable.role,
       })
       .from(apiKeysTable)
       .where(isNull(apiKeysTable.user_id))
@@ -110,6 +116,8 @@ export class ApiKeysRepository {
         created_at: apiKeysTable.created_at,
         is_active: apiKeysTable.is_active,
         user_id: apiKeysTable.user_id,
+        allowed_endpoints: apiKeysTable.allowed_endpoints,
+        role: apiKeysTable.role,
       })
       .from(apiKeysTable)
       .where(
@@ -130,6 +138,8 @@ export class ApiKeysRepository {
         created_at: apiKeysTable.created_at,
         is_active: apiKeysTable.is_active,
         user_id: apiKeysTable.user_id,
+        allowed_endpoints: apiKeysTable.allowed_endpoints,
+        role: apiKeysTable.role,
       })
       .from(apiKeysTable)
       .where(
@@ -149,6 +159,8 @@ export class ApiKeysRepository {
         created_at: apiKeysTable.created_at,
         is_active: apiKeysTable.is_active,
         user_id: apiKeysTable.user_id,
+        allowed_endpoints: apiKeysTable.allowed_endpoints,
+        role: apiKeysTable.role,
       })
       .from(apiKeysTable)
       .where(
@@ -170,12 +182,18 @@ export class ApiKeysRepository {
     valid: boolean;
     user_id?: string | null;
     key_uuid?: string;
+    name?: string;
+    role?: string | null;
+    allowed_endpoints?: string[] | null;
   }> {
     const [apiKey] = await db
       .select({
         uuid: apiKeysTable.uuid,
+        name: apiKeysTable.name,
         user_id: apiKeysTable.user_id,
         is_active: apiKeysTable.is_active,
+        role: apiKeysTable.role,
+        allowed_endpoints: apiKeysTable.allowed_endpoints,
       })
       .from(apiKeysTable)
       .where(eq(apiKeysTable.key, key));
@@ -193,6 +211,9 @@ export class ApiKeysRepository {
       valid: true,
       user_id: apiKey.user_id,
       key_uuid: apiKey.uuid,
+      name: apiKey.name,
+      role: apiKey.role,
+      allowed_endpoints: apiKey.allowed_endpoints,
     };
   }
 
@@ -202,6 +223,11 @@ export class ApiKeysRepository {
       .set({
         ...(input.name && { name: input.name }),
         ...(input.is_active !== undefined && { is_active: input.is_active }),
+        // undefined leaves the column alone; null clears it.
+        ...(input.allowed_endpoints !== undefined && {
+          allowed_endpoints: input.allowed_endpoints,
+        }),
+        ...(input.role !== undefined && { role: input.role }),
       })
       .where(
         and(
@@ -215,6 +241,8 @@ export class ApiKeysRepository {
         key: apiKeysTable.key,
         created_at: apiKeysTable.created_at,
         is_active: apiKeysTable.is_active,
+        allowed_endpoints: apiKeysTable.allowed_endpoints,
+        role: apiKeysTable.role,
       });
 
     if (!updatedApiKey) {

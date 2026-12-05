@@ -1,5 +1,31 @@
 import { z } from "zod";
 
+// Endpoint names this key may call; same character rule as endpoint names.
+// NULL (or omitted on create) leaves the key valid on every endpoint.
+const AllowedEndpointsSchema = z
+  .array(
+    z
+      .string()
+      .min(1)
+      .regex(
+        /^[a-zA-Z0-9_-]+$/,
+        "Endpoint names can only contain letters, numbers, underscores, and hyphens",
+      ),
+  )
+  .min(1, "List at least one endpoint, or send null to lift the restriction")
+  .nullable();
+
+// Agent role for the audit line and tool middleware. NULL uses the key name.
+const ApiKeyRoleSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(
+    /^[a-zA-Z0-9_-]+$/,
+    "Role can only contain letters, numbers, underscores, and hyphens",
+  )
+  .nullable();
+
 // Base API Key schemas
 export const ApiKeySchema = z.object({
   uuid: z.string().uuid(),
@@ -8,6 +34,8 @@ export const ApiKeySchema = z.object({
   user_id: z.string().nullable(),
   created_at: z.date(),
   is_active: z.boolean(),
+  allowed_endpoints: z.array(z.string()).nullable().optional(),
+  role: z.string().nullable().optional(),
 });
 
 export const CreateApiKeyFormSchema = z.object({
@@ -32,6 +60,8 @@ export const CreateApiKeyRequestSchema = z.object({
       "Name can only contain letters, numbers, spaces, underscores, and hyphens",
     ),
   user_id: z.string().nullable().optional(),
+  allowed_endpoints: AllowedEndpointsSchema.optional(),
+  role: ApiKeyRoleSchema.optional(),
 });
 
 export const CreateApiKeyResponseSchema = z.object({
@@ -53,6 +83,8 @@ export const UpdateApiKeyRequestSchema = z.object({
     )
     .optional(),
   is_active: z.boolean().optional(),
+  allowed_endpoints: AllowedEndpointsSchema.optional(),
+  role: ApiKeyRoleSchema.optional(),
 });
 
 export const UpdateApiKeyResponseSchema = z.object({
@@ -61,6 +93,8 @@ export const UpdateApiKeyResponseSchema = z.object({
   key: z.string(),
   created_at: z.date(),
   is_active: z.boolean(),
+  allowed_endpoints: z.array(z.string()).nullable().optional(),
+  role: z.string().nullable().optional(),
 });
 
 export const DeleteApiKeyRequestSchema = z.object({
@@ -81,6 +115,8 @@ export const ListApiKeysResponseSchema = z.object({
       created_at: z.date(),
       is_active: z.boolean(),
       user_id: z.string().nullable(),
+      allowed_endpoints: z.array(z.string()).nullable().optional(),
+      role: z.string().nullable().optional(),
     }),
   ),
 });
@@ -100,11 +136,15 @@ export const ApiKeyCreateInputSchema = z.object({
   name: z.string(),
   user_id: z.string().nullable().optional(),
   is_active: z.boolean().optional().default(true),
+  allowed_endpoints: z.array(z.string()).nullable().optional(),
+  role: z.string().nullable().optional(),
 });
 
 export const ApiKeyUpdateInputSchema = z.object({
   name: z.string().optional(),
   is_active: z.boolean().optional(),
+  allowed_endpoints: z.array(z.string()).nullable().optional(),
+  role: z.string().nullable().optional(),
 });
 
 // Type exports

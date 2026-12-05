@@ -10,6 +10,10 @@ import { lookupEndpoint } from "@/middleware/lookup-endpoint-middleware";
 import { rateLimitMiddleware } from "@/middleware/rate-limit.middleware";
 import logger from "@/utils/logger";
 
+import {
+  resolveClientIdentity,
+  stampClientIdentity,
+} from "../../lib/metamcp/consumer-identity-resolver";
 import { metaMcpServerPool } from "../../lib/metamcp/metamcp-server-pool";
 import { resolveSessionIdentity } from "../../lib/metamcp/session-auth";
 import { emitSessionBindingDenial } from "../../lib/metamcp/session-binding-denial";
@@ -154,6 +158,14 @@ sseRouter.get(
       if (!mcpServerInstance) {
         throw new Error("Failed to get MetaMCP server instance from pool");
       }
+
+      // Name the caller on the instance so tool middleware sees its key,
+      // role and endpoint (the access line and the Done gate's judge check).
+      stampClientIdentity(
+        mcpServerInstance.handlerContext,
+        await resolveClientIdentity(authReq),
+        endpointName,
+      );
 
       logger.info(
         `Using MetaMCP server instance for public endpoint session ${sessionId}`,

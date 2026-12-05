@@ -10,6 +10,7 @@ import {
   toolsTable,
 } from "../../../db/schema";
 import { parseToolName } from "../tool-name-parser";
+import { markRefused } from "./access-log.functional";
 import {
   CallToolMiddleware,
   ListToolsMiddleware,
@@ -323,7 +324,7 @@ export function createFilterCallToolMiddleware(
 
           if (!allowed) {
             // Return error response instead of calling the handler
-            return {
+            return markRefused({
               content: [
                 {
                   type: "text",
@@ -334,7 +335,7 @@ export function createFilterCallToolMiddleware(
                 },
               ],
               isError: true,
-            };
+            });
           }
         }
       }

@@ -16,6 +16,12 @@ export interface MetaMCPHandlerContext {
   // registry keyed by sessionId.
   clientName?: string;
   clientId?: string;
+  // How the caller authenticated, its agent role (key role, else key name)
+  // and the endpoint it came in on. Set alongside clientName; undefined on
+  // auth-off endpoints.
+  clientMethod?: "api_key" | "oauth";
+  clientRole?: string;
+  endpointName?: string;
 }
 
 // Handler function types

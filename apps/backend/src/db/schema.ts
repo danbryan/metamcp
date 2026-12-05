@@ -379,6 +379,12 @@ export const apiKeysTable = pgTable(
       .notNull()
       .defaultNow(),
     is_active: boolean("is_active").notNull().default(true),
+    // Endpoint names this key may call. NULL means every endpoint the key's
+    // owner can reach (the behaviour before the column existed).
+    allowed_endpoints: text("allowed_endpoints").array(),
+    // Agent role reported on the audit line and handed to tool middleware.
+    // NULL falls back to the key name.
+    role: text("role"),
   },
   (table) => [
     index("api_keys_user_id_idx").on(table.user_id),

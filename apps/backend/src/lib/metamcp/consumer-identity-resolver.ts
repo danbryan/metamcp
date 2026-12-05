@@ -11,6 +11,7 @@ import { eq } from "drizzle-orm";
 
 import { db } from "../../db/index";
 import { apiKeysTable, usersTable } from "../../db/schema";
+import { MetaMCPHandlerContext } from "./metamcp-middleware/functional-middleware";
 
 export interface ClientIdentity {
   /** Human-readable label: api-key name (e.g. "Tara connector") or OAuth user email. */
@@ -18,11 +19,17 @@ export interface ClientIdentity {
   /** Stable id: api_keys.uuid or the OAuth user_id. */
   id?: string;
   method?: "api_key" | "oauth";
+  /** Agent role: the key's role column, else its name. OAuth: the user label. */
+  role?: string;
 }
 
 export interface RequestAuthIdentity {
   authMethod?: string;
   apiKeyUuid?: string;
+  // Stamped by authenticateApiKey from the row it just validated, so they are
+  // current for this request and need no lookup.
+  apiKeyName?: string;
+  apiKeyRole?: string;
   apiKeyUserId?: string;
   oauthUserId?: string;
 }
@@ -34,6 +41,14 @@ export async function resolveClientIdentity(
   auth: RequestAuthIdentity,
 ): Promise<ClientIdentity | undefined> {
   if (auth.authMethod === "api_key" && auth.apiKeyUuid) {
+    if (auth.apiKeyName) {
+      return {
+        name: auth.apiKeyName,
+        id: auth.apiKeyUuid,
+        method: "api_key",
+        role: auth.apiKeyRole || auth.apiKeyName,
+      };
+    }
     const cacheKey = `api_key:${auth.apiKeyUuid}`;
     let name = nameCache.get(cacheKey);
     if (name === undefined) {
@@ -48,7 +63,7 @@ export async function resolveClientIdentity(
         name = `api-key ${short(auth.apiKeyUuid)}`;
       }
     }
-    return { name, id: auth.apiKeyUuid, method: "api_key" };
+    return { name, id: auth.apiKeyUuid, method: "api_key", role: name };
   }
 
   if (auth.authMethod === "oauth" && auth.oauthUserId) {
@@ -66,8 +81,24 @@ export async function resolveClientIdentity(
         name = `user ${short(auth.oauthUserId)}`;
       }
     }
-    return { name, id: auth.oauthUserId, method: "oauth" };
+    return { name, id: auth.oauthUserId, method: "oauth", role: name };
   }
 
   return undefined;
+}
+
+/**
+ * Write the caller onto a proxy handler context. Every field is overwritten,
+ * so a pooled instance never keeps a previous consumer's identity.
+ */
+export function stampClientIdentity(
+  context: MetaMCPHandlerContext,
+  identity: ClientIdentity | undefined,
+  endpointName: string | undefined,
+): void {
+  context.clientName = identity?.name;
+  context.clientId = identity?.id;
+  context.clientMethod = identity?.method;
+  context.clientRole = identity?.role;
+  context.endpointName = endpointName;
 }

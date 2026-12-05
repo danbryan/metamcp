@@ -17,7 +17,13 @@ import { namespacesRepository } from "../../../db/repositories/namespaces.repo";
 import { configService } from "../../../lib/config.service";
 import { ConnectedClient } from "../../../lib/metamcp";
 import { getMcpServers } from "../../../lib/metamcp/fetch-metamcp";
+import {
+  ClientIdentity,
+  stampClientIdentity,
+} from "../../../lib/metamcp/consumer-identity-resolver";
 import { mcpServerPool } from "../../../lib/metamcp/mcp-server-pool";
+import { createAccessLogCallToolMiddleware } from "../../../lib/metamcp/metamcp-middleware/access-log.functional";
+import { createDoneGateCallToolMiddleware } from "../../../lib/metamcp/metamcp-middleware/done-gate.functional";
 import {
   createFilterCallToolMiddleware,
   createFilterListToolsMiddleware,
@@ -404,7 +410,8 @@ export const createOriginalCallToolHandler = (): CallToolHandler => {
 export const createMiddlewareEnabledHandlers = (
   sessionId: string,
   namespaceUuid: string,
-  clientName?: string,
+  clientIdentity?: ClientIdentity,
+  endpointName?: string,
 ) => {
   // Create the handler context. OpenAPI is stateless (one deterministic
   // sessionId per namespace shared across consumers), so the calling
@@ -413,8 +420,8 @@ export const createMiddlewareEnabledHandlers = (
   const handlerContext: MetaMCPHandlerContext = {
     namespaceUuid,
     sessionId,
-    clientName,
   };
+  stampClientIdentity(handlerContext, clientIdentity, endpointName);
 
   // Create original handlers
   const originalListToolsHandler = createOriginalListToolsHandler();
@@ -430,11 +437,15 @@ export const createMiddlewareEnabledHandlers = (
   )(originalListToolsHandler);
 
   const callToolWithMiddleware = compose(
+    // Same access line and Done gate as the MCP transports, so the OpenAPI
+    // route is not a way around either.
+    createAccessLogCallToolMiddleware(),
     createFilterCallToolMiddleware({
       cacheEnabled: true,
       customErrorMessage: (toolName, reason) =>
         `Access denied to tool "${toolName}": ${reason}`,
     }),
+    createDoneGateCallToolMiddleware(),
     createToolOverridesCallToolMiddleware({ cacheEnabled: true }),
     // Add more middleware here as needed
     // createAuditingMiddleware(),

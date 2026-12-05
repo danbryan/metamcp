@@ -17,6 +17,8 @@ export interface ApiKeyAuthenticatedRequest extends express.Request {
   endpoint: DatabaseEndpoint;
   apiKeyUserId?: string;
   apiKeyUuid?: string;
+  apiKeyName?: string; // Name of the validated key, for the audit line
+  apiKeyRole?: string; // Key role, or the key name when no role is set
   oauthUserId?: string; // For OAuth-authenticated requests
   authMethod?: "api_key" | "oauth"; // Track which auth method was used
 }
@@ -177,6 +179,8 @@ export const authenticateApiKey = async (
         // API key valid - perform access control and pass
         authReq.apiKeyUserId = apiKeyResult.user_id || undefined;
         authReq.apiKeyUuid = apiKeyResult.key_uuid;
+        authReq.apiKeyName = apiKeyResult.name;
+        authReq.apiKeyRole = apiKeyResult.role || apiKeyResult.name;
         authReq.authMethod = "api_key";
 
         const accessCheckResult = checkApiKeyAccess(apiKeyResult, endpoint);
@@ -247,6 +251,8 @@ export const authenticateApiKey = async (
         // API key valid - perform access control and pass
         authReq.apiKeyUserId = apiKeyResult.user_id || undefined;
         authReq.apiKeyUuid = apiKeyResult.key_uuid;
+        authReq.apiKeyName = apiKeyResult.name;
+        authReq.apiKeyRole = apiKeyResult.role || apiKeyResult.name;
         authReq.authMethod = "api_key";
 
         const accessCheckResult = checkApiKeyAccess(apiKeyResult, endpoint);
@@ -349,10 +355,33 @@ export const authenticateApiKey = async (
 /**
  * Check if API key has access to the endpoint
  */
-function checkApiKeyAccess(
-  validation: { user_id?: string | null },
+export function checkApiKeyAccess(
+  validation: {
+    user_id?: string | null;
+    name?: string;
+    allowed_endpoints?: string[] | null;
+  },
   endpoint: DatabaseEndpoint,
 ): { allowed: boolean; message?: string } {
+  // Endpoint binding (agent identity). NULL or absent means unrestricted, the
+  // behaviour of every key created before the column existed. An empty list
+  // (settable only in SQL; the API requires at least one name) allows nothing.
+  const allowedEndpoints = validation.allowed_endpoints;
+  if (
+    Array.isArray(allowedEndpoints) &&
+    !allowedEndpoints.includes(endpoint.name)
+  ) {
+    logger.info(
+      `[endpoint-binding] refused key "${validation.name ?? "unknown"}" on endpoint ${endpoint.name}`,
+    );
+    return {
+      allowed: false,
+      message: allowedEndpoints.length
+        ? `This API key is restricted to the endpoint(s) ${allowedEndpoints.join(", ")} and cannot call endpoint "${endpoint.name}".`
+        : `This API key is not allowed on any endpoint, so it cannot call endpoint "${endpoint.name}".`,
+    };
+  }
+
   const isPublicApiKey = validation.user_id === null;
   const isPrivateEndpoint = endpoint.user_id !== null;
 

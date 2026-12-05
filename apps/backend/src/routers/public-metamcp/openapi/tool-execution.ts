@@ -37,7 +37,8 @@ export const executeToolWithMiddleware = async (
       createMiddlewareEnabledHandlers(
         sessionId,
         namespaceUuid,
-        clientIdentity?.name,
+        clientIdentity,
+        req.endpointName,
       );
 
     // Use middleware-enabled call tool handler

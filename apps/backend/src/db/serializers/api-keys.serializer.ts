@@ -5,6 +5,8 @@ export class ApiKeysSerializer {
     key: string;
     created_at: Date;
     is_active: boolean;
+    allowed_endpoints?: string[] | null;
+    role?: string | null;
   }) {
     return {
       uuid: dbApiKey.uuid,
@@ -12,6 +14,8 @@ export class ApiKeysSerializer {
       key: dbApiKey.key,
       created_at: dbApiKey.created_at,
       is_active: dbApiKey.is_active,
+      allowed_endpoints: dbApiKey.allowed_endpoints ?? null,
+      role: dbApiKey.role ?? null,
     };
   }
 
@@ -23,6 +27,8 @@ export class ApiKeysSerializer {
       created_at: Date;
       is_active: boolean;
       user_id: string | null;
+      allowed_endpoints?: string[] | null;
+      role?: string | null;
     }>,
   ) {
     return dbApiKeys.map((apiKey) => ({
@@ -32,6 +38,8 @@ export class ApiKeysSerializer {
       created_at: apiKey.created_at,
       is_active: apiKey.is_active,
       user_id: apiKey.user_id,
+      allowed_endpoints: apiKey.allowed_endpoints ?? null,
+      role: apiKey.role ?? null,
     }));
   }
 

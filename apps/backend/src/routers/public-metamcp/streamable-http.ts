@@ -13,7 +13,10 @@ import { rateLimitMiddleware } from "@/middleware/rate-limit.middleware";
 import logger from "@/utils/logger";
 
 import { runWithM365UserContext } from "../../lib/m365/request-context";
-import { resolveClientIdentity } from "../../lib/metamcp/consumer-identity-resolver";
+import {
+  resolveClientIdentity,
+  stampClientIdentity,
+} from "../../lib/metamcp/consumer-identity-resolver";
 import {
   GATEWAY_BOOT_ID,
   GATEWAY_CAPABILITY_HASH,
@@ -398,7 +401,11 @@ async function recoverPersistedSession(
   // post-restart tool calls stay attributed (the registry/in-memory state is
   // gone after a restart; authReq is the re-validated current caller).
   const recoveredIdentity = await resolveClientIdentity(authReq);
-  mcpServerInstance.handlerContext.clientName = recoveredIdentity?.name;
+  stampClientIdentity(
+    mcpServerInstance.handlerContext,
+    recoveredIdentity,
+    authReq.endpointName,
+  );
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: () => sessionId,
     onsessioninitialized: async (sid) => {
@@ -815,7 +822,11 @@ streamableHttpRouter.post(
         // handler context so the audit middleware attributes tool calls to it.
         // Idle servers carry a placeholder sessionId, so we can't key by
         // sessionId — we set it directly on the instance we just acquired.
-        mcpServerInstance.handlerContext.clientName = clientIdentity?.name;
+        stampClientIdentity(
+          mcpServerInstance.handlerContext,
+          clientIdentity,
+          endpointName,
+        );
 
         logger.info(
           `Using MetaMCP server instance for public endpoint session ${newSessionId} (endpoint: ${endpointName})`,

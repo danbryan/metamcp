@@ -37,6 +37,7 @@ import { getMcpServers } from "./fetch-metamcp";
 import { GATEWAY_CAPABILITIES } from "./gateway-capabilities";
 import { requestWithSessionRecovery } from "./list-handler-recovery";
 import { mcpServerPool } from "./mcp-server-pool";
+import { createAccessLogCallToolMiddleware } from "./metamcp-middleware/access-log.functional";
 import { createAuditingMiddleware } from "./metamcp-middleware/auditing.functional";
 import { createDoneGateCallToolMiddleware } from "./metamcp-middleware/done-gate.functional";
 import {
@@ -826,7 +827,9 @@ export const createServer = async (
   )(originalListToolsHandler);
 
   const callToolWithMiddleware = compose(
-    // Outermost: records every call (incl. denied) to the Live Logs store.
+    // One logfmt access line per call (key, role, endpoint, outcome).
+    createAccessLogCallToolMiddleware(),
+    // Records every call (incl. denied) to the Live Logs store.
     createAuditingMiddleware(),
     createFilterCallToolMiddleware({
       cacheEnabled: true,

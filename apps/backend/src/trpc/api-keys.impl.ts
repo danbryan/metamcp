@@ -31,6 +31,8 @@ export const apiKeysImplementations = {
         name: input.name,
         user_id: apiKeyUserId,
         is_active: true,
+        allowed_endpoints: input.allowed_endpoints,
+        role: input.role,
       });
 
       return ApiKeysSerializer.serializeCreateApiKeyResponse(result);
@@ -65,6 +67,8 @@ export const apiKeysImplementations = {
       const result = await apiKeysRepository.update(input.uuid, userId, {
         name: input.name,
         is_active: input.is_active,
+        allowed_endpoints: input.allowed_endpoints,
+        role: input.role,
       });
 
       return ApiKeysSerializer.serializeApiKey(result);

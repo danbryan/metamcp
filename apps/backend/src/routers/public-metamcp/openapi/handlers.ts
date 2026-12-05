@@ -445,8 +445,9 @@ export const createMiddlewareEnabledHandlers = (
       customErrorMessage: (toolName, reason) =>
         `Access denied to tool "${toolName}": ${reason}`,
     }),
-    createDoneGateCallToolMiddleware(),
     createToolOverridesCallToolMiddleware({ cacheEnabled: true }),
+    // After the override mapping, so a renamed tool is gated by its real name.
+    createDoneGateCallToolMiddleware(),
     // Add more middleware here as needed
     // createAuditingMiddleware(),
     // createAuthorizationMiddleware(),

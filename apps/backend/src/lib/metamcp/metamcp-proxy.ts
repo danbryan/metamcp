@@ -836,10 +836,11 @@ export const createServer = async (
       customErrorMessage: (toolName, reason) =>
         `Access denied to tool "${toolName}": ${reason}`,
     }),
-    // Templated OPS tickets reach Done only with a passing judge verdict.
-    // Inside the filter so its own Linear reads are not filtered or audited.
-    createDoneGateCallToolMiddleware(),
     createToolOverridesCallToolMiddleware({ cacheEnabled: true }),
+    // Templated OPS tickets reach Done only with a passing judge verdict.
+    // Inside the filter so its own Linear reads are not filtered or audited,
+    // and after the override mapping so a renamed tool is seen by its real name.
+    createDoneGateCallToolMiddleware(),
     // Add more middleware here as needed
     // createAuthorizationMiddleware(),
   )(originalCallToolHandler);

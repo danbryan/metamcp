@@ -18,6 +18,25 @@
  * move a templated ticket to a completed state, and it still needs a passing
  * verdict. Any other caller is refused (enforce) or logged as would-refuse
  * (report) whatever its comments say. Unset keeps the verdict check alone.
+ *
+ * Recognition: a ticket in a gated team is templated when its title is
+ * `YYYY-MM: <template title>`, or when its description still carries what
+ * prepare_month.py writes (a first line `## <template title>` and the
+ * template's `Owner:` line, parent line or closing section). The description
+ * is the fallback because
+ * the Linear tools return neither the issue history nor its creator.
+ *
+ * Protected fields: a call that would make a templated ticket stop being
+ * recognised (a title that no longer matches, a move out of the gated team,
+ * a description without the template marker while the title no longer
+ * matches) or that trashes or deletes it is refused for every caller except a
+ * judge key, in update, bulk update and delete calls alike. Without judge
+ * keys it is refused for every caller.
+ *
+ * Override (OPS_DONE_GATE_OVERRIDE_USERS, comma-separated Linear user ids):
+ * a comment by one of those users whose body starts with `Override:` lets
+ * any caller move the ticket to a completed state while it is newer than the
+ * newest failing judge result. Unset means no override is honoured.
  */
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 
@@ -45,6 +64,8 @@ export interface DoneGateConfig {
   titles: string[];
   // API key names or uuids allowed to set Done; null or absent means any caller.
   judgeKeys?: string[] | null;
+  // Linear user ids whose `Override:` comment permits a completed state.
+  overrideUsers?: string[] | null;
 }
 
 // Title suffixes of the OPS ticket templates in the vault
@@ -94,7 +115,22 @@ export function doneGateConfigFromEnv(
       const keys = list(env.OPS_DONE_GATE_JUDGE_KEYS, ",", []);
       return keys.length ? keys : null;
     })(),
+    overrideUsers: (() => {
+      const ids = list(env.OPS_DONE_GATE_OVERRIDE_USERS, ",", []);
+      return ids.length ? ids : null;
+    })(),
   };
+}
+
+/** Whether this call came from a key named in the judge list. False when no list is set. */
+export function isListedJudge(
+  context: Pick<
+    MetaMCPHandlerContext,
+    "clientMethod" | "clientName" | "clientId"
+  >,
+  config: Pick<DoneGateConfig, "judgeKeys">,
+): boolean {
+  return !!config.judgeKeys && isJudgeCaller(context, config);
 }
 
 /** Whether this call came from a judge key. Always true when no list is set. */
@@ -177,10 +213,120 @@ export type GateDecision =
   | { action: "allow"; why: string }
   | { action: "refuse"; why: string; failing: Verdict["failing"] };
 
+/** `YYYY-MM: <template title>`, the form the judge looks tickets up by. */
+export function titleTemplated(
+  title: string | null | undefined,
+  config: Pick<DoneGateConfig, "titles">,
+) {
+  const m = /^\d{4}-\d\d: (.*)$/.exec((title ?? "").trim());
+  return !!m && config.titles.includes(m[1].trim());
+}
+
+// The line under the heading in every monthly template (`Owner: Dan | ...`),
+// the parent's line, and the section prepare_month.py now appends. Agents
+// rewrite descriptions, so any one of them is enough.
+const TEMPLATE_BODY_LINE =
+  /^(?:Owner: |Parent ticket for recurring monthly|##\s+Closing this ticket\s*$)/m;
+
+/**
+ * What prepare_month.py writes into the description: the template body opens
+ * with `## <title>` (the parent's is `## YYYY-MM Monthly Operations`, some add
+ * a parenthetical such as `(all 5 entities)`), followed by an `Owner:` line,
+ * the parent line, or the appended `## Closing this ticket` section. Both the
+ * heading and one of those lines are required, so an ad hoc ticket that
+ * happens to open with `## Payroll` is not caught.
+ */
+export function markerTemplated(
+  description: string | null | undefined,
+  config: Pick<DoneGateConfig, "titles">,
+) {
+  const text = (description ?? "").replace(/\r\n/g, "\n");
+  if (!TEMPLATE_BODY_LINE.test(text)) return false;
+  const first = text.split("\n").find((l) => l.trim()) ?? "";
+  const m = /^##\s+(?:\d{4}-\d\d:?\s+)?(.+?)\s*$/.exec(first.trim());
+  if (!m) return false;
+  const heading = m[1].replace(/\s*\([^)]*\)\s*$/, "").trim();
+  return config.titles.includes(heading);
+}
+
 export function isTemplated(issue: GateIssue, config: DoneGateConfig) {
   if (!config.teams.includes(issue.teamKey)) return false;
-  const m = /^\d{4}-\d\d: (.*)$/.exec(issue.title.trim());
-  return !!m && config.titles.includes(m[1].trim());
+  return (
+    titleTemplated(issue.title, config) ||
+    markerTemplated(issue.description, config)
+  );
+}
+
+export interface GateComment {
+  body: string;
+  createdAt: string;
+  user?: { id?: string; email?: string } | null;
+  botActor?: unknown;
+  externalUser?: unknown;
+  onBehalfOf?: unknown;
+}
+
+export interface Override {
+  at: string;
+  reason: string;
+  userId: string;
+}
+
+const OVERRIDE = /^override:\s*([\s\S]*)$/i;
+// The judge's unsigned review comments (ops_review_runner.py). Counting a
+// forged one only makes an override harder to use, never easier.
+const JUDGE_SETBACK = /^(?:Judge: not done yet\.|Judge: needs confirmation\.)/;
+
+const time = (s: string | null | undefined) => {
+  const t = Date.parse(s ?? "");
+  return Number.isFinite(t) ? t : 0;
+};
+
+/**
+ * Dan's override, when it stands: the newest `Override:` comment by one of the
+ * configured user ids that is newer than the newest failing judge result
+ * (a signed non-pass verdict for this issue, or a judge review comment).
+ *
+ * The author is taken from Linear's comment.user.id, never from a name, and a
+ * comment written through an app (botActor, externalUser, onBehalfOf, or an
+ * @oauthapp.linear.app user) never counts. This is only trustworthy once Dan's
+ * personal Linear API key is out of every agent's reach: a key that writes as
+ * Dan writes comments Linear attributes to Dan. Do not weaken the check to
+ * make up for that; remove the key instead.
+ */
+export function standingOverride(
+  issue: Pick<GateIssue, "id" | "identifier">,
+  comments: GateComment[],
+  verdicts: Verdict[],
+  config: Pick<DoneGateConfig, "overrideUsers">,
+): Override | null {
+  const users = config.overrideUsers;
+  if (!users || !users.length) return null;
+  let best: Override | null = null;
+  for (const c of comments) {
+    const uid = c.user?.id;
+    if (!uid || !users.includes(uid)) continue;
+    if (c.botActor || c.externalUser || c.onBehalfOf) continue;
+    if ((c.user?.email ?? "").toLowerCase().endsWith("@oauthapp.linear.app"))
+      continue;
+    const m = OVERRIDE.exec((c.body || "").trim());
+    if (!m) continue;
+    if (!best || time(c.createdAt) > time(best.at)) {
+      best = { at: c.createdAt, reason: m[1].trim(), userId: uid };
+    }
+  }
+  if (!best) return null;
+  let setback = 0;
+  for (const v of verdicts) {
+    if (v.issue !== issue.id || v.ident !== issue.identifier) continue;
+    if (v.verdict !== "pass") setback = Math.max(setback, time(v.judged_at));
+  }
+  for (const c of comments) {
+    if (JUDGE_SETBACK.test((c.body || "").trimStart())) {
+      setback = Math.max(setback, time(c.createdAt));
+    }
+  }
+  return time(best.at) > setback ? best : null;
 }
 
 /** The decision for one issue moving to a completed state. */
@@ -188,8 +334,9 @@ export function decideDone(
   issue: GateIssue,
   verdicts: Verdict[],
   config: DoneGateConfig,
+  templated = isTemplated(issue, config),
 ): GateDecision {
-  if (!isTemplated(issue, config)) {
+  if (!templated) {
     return { action: "allow", why: "not a templated OPS ticket" };
   }
   const mine = verdicts
@@ -279,8 +426,71 @@ export function clearDoneGateCache() {
   stateCache = null;
 }
 
-/** The tool being called, when it is a Linear issue update that can set a state. */
-function stateChange(request: CallToolRequest) {
+/** Why a change to a templated ticket is refused, or null when it keeps it recognisable. */
+export function protectedChangeWhy(
+  before: GateIssue & { teamId?: string },
+  change: Pick<
+    IssueCall,
+    "newTitle" | "newDescription" | "newTeam" | "trashed" | "deleting"
+  >,
+  config: DoneGateConfig,
+): string | null {
+  if (!isTemplated(before, config)) return null;
+  if (change.deleting) return "this call deletes it";
+  if (change.trashed) return "this call moves it to the trash";
+  if (
+    change.newTeam !== null &&
+    change.newTeam !== before.teamId &&
+    change.newTeam !== before.teamKey &&
+    !config.teams.includes(change.newTeam)
+  ) {
+    return `this call moves it out of the ${before.teamKey} team`;
+  }
+  const title = change.newTitle ?? before.title;
+  if (titleTemplated(before.title, config) && !titleTemplated(title, config)) {
+    return `this call renames it to "${title}", which the judge no longer finds as a monthly ticket`;
+  }
+  const after: GateIssue = {
+    ...before,
+    title,
+    description: change.newDescription ?? before.description,
+  };
+  if (!isTemplated(after, config)) {
+    return "this call removes the template heading it is recognised by";
+  }
+  return null;
+}
+
+export function protectedRefusalText(
+  refusals: Array<{ issue: GateIssue; why: string }>,
+) {
+  const lines = [
+    "Refused: a templated monthly Operations ticket keeps its title, team and template text, so the judge and the Done gate keep recognising it.",
+  ];
+  for (const { issue, why } of refusals) {
+    lines.push(`${issue.identifier} ("${issue.title}"): ${why}.`);
+  }
+  lines.push(
+    "What to do: leave the title as `YYYY-MM: <template title>`, keep the ticket in its team and keep the template heading and the `Owner:` line under it. " +
+      "Every other edit (boxes, evidence, comments, due date) is fine. If it truly needs renaming, moving or deleting, ask Dan.",
+  );
+  return lines.join("\n");
+}
+
+interface IssueCall {
+  tool: (name: string) => string;
+  ids: string[];
+  stateId: string | null;
+  stateName: string | null;
+  newTitle: string | null;
+  newDescription: string | null;
+  newTeam: string | null;
+  trashed: boolean;
+  deleting: boolean;
+}
+
+/** The Linear issue update or delete being called, or null for any other call. */
+function issueCall(request: CallToolRequest): IssueCall | null {
   const parsed = parseToolName(request.params.name);
   if (!parsed) return null;
   const tail = parsed.originalToolName;
@@ -289,26 +499,63 @@ function stateChange(request: CallToolRequest) {
   const args = (request.params.arguments || {}) as LinearJson;
   let ids: string[] = [];
   let fields: LinearJson = {};
+  let deleting = false;
   if (base === "bulk_update_issues") {
     ids = Array.isArray(args.issueIds) ? args.issueIds.map(String) : [];
     fields = args.update || {};
   } else if (base === "update_issue" || base === "save_issue") {
     ids = args.id ? [String(args.id)] : [];
     fields = args;
+  } else if (base === "delete_issue") {
+    ids = args.id ? [String(args.id)] : [];
+    deleting = true;
+  } else if (base === "delete_issues") {
+    ids = Array.isArray(args.ids) ? args.ids.map(String) : [];
+    deleting = true;
   } else {
     return null;
   }
   const stateId = fields.stateId ?? null;
   const stateName = typeof fields.state === "string" ? fields.state : null;
-  if (!ids.length || (!stateId && !stateName)) return null;
-  return {
+  const str = (v: unknown) => (typeof v === "string" ? v : null);
+  const call: IssueCall = {
     tool: (name: string) => `${parsed.serverName}__${prefix}${name}`,
     ids,
     stateId: stateId ? String(stateId) : null,
     stateName,
-    newDescription:
-      typeof fields.description === "string" ? fields.description : null,
+    newTitle: str(fields.title),
+    newDescription: str(fields.description),
+    newTeam: str(fields.teamId) ?? str(fields.team),
+    trashed: fields.trashed === true,
+    deleting,
   };
+  if (!ids.length) return null;
+  const touches =
+    call.stateId ||
+    call.stateName ||
+    call.newTitle !== null ||
+    call.newDescription !== null ||
+    call.newTeam !== null ||
+    call.trashed ||
+    call.deleting;
+  return touches ? call : null;
+}
+
+/**
+ * Whether a call could make a ticket stop being recognised. A rename to
+ * another templated title, or a description that still carries the marker,
+ * with no team move, cannot, so those skip the issue read.
+ */
+function mayDefeatRecognition(call: IssueCall, config: DoneGateConfig) {
+  if (call.deleting || call.trashed || call.newTeam !== null) return true;
+  if (call.newTitle !== null && !titleTemplated(call.newTitle, config))
+    return true;
+  if (
+    call.newDescription !== null &&
+    !markerTemplated(call.newDescription, config)
+  )
+    return true;
+  return false;
 }
 
 export function createDoneGateCallToolMiddleware(
@@ -317,8 +564,12 @@ export function createDoneGateCallToolMiddleware(
   return (handler: CallToolHandler) => {
     return async (request, context: MetaMCPHandlerContext) => {
       if (config.mode === "off") return handler(request, context);
-      const change = stateChange(request);
+      const change = issueCall(request);
       if (!change) return handler(request, context);
+      const guardFields =
+        !isListedJudge(context, config) && mayDefeatRecognition(change, config);
+      const setsState = !!(change.stateId || change.stateName);
+      if (!guardFields && !setsState) return handler(request, context);
 
       const call = async (name: string, args: Record<string, unknown>) => {
         const r = await handler(
@@ -357,6 +608,7 @@ export function createDoneGateCallToolMiddleware(
 
       const label = `[done-gate ${config.mode}] ${request.params.name} ${change.ids.join(",")} by ${context.clientName ?? "unknown"}`;
       const refusals: Array<{ issue: GateIssue; decision: GateDecision }> = [];
+      const guarded: Array<{ issue: GateIssue; why: string }> = [];
       let inReview: StateRow | null = null;
       const judge = isJudgeCaller(context, config);
       const findInReview = async (teamId: string | undefined) => {
@@ -371,54 +623,93 @@ export function createDoneGateCallToolMiddleware(
           null;
       };
       try {
-        const want = (change.stateId ?? change.stateName ?? "").toLowerCase();
-        const match = (s: StateRow) =>
-          s.id === want || s.name.toLowerCase() === want;
-        let target = (await states()).find(match);
-        if (!target) {
-          clearDoneGateCache();
-          target = (await states()).find(match);
+        let completing = false;
+        if (setsState) {
+          const want = (change.stateId ?? change.stateName ?? "").toLowerCase();
+          const match = (s: StateRow) =>
+            s.id === want || s.name.toLowerCase() === want;
+          let target = (await states()).find(match);
+          if (!target) {
+            clearDoneGateCache();
+            target = (await states()).find(match);
+          }
+          if (!target) throw new Error(`unknown target state ${want}`);
+          completing = target.type === "completed";
         }
-        if (!target) throw new Error(`unknown target state ${want}`);
-        if (target.type !== "completed") return handler(request, context);
+        if (!guardFields && !completing) return handler(request, context);
 
         for (const id of change.ids) {
           const raw = (await call("get_issue", { id })).issue;
-          const issue: GateIssue = {
+          const before: GateIssue & { teamId?: string } = {
             id: raw.id,
             identifier: raw.identifier,
             teamKey: raw.team?.key ?? "",
+            teamId: raw.team?.id,
             title: raw.title ?? "",
-            description: change.newDescription ?? raw.description ?? "",
+            description: raw.description ?? "",
           };
-          if (!isTemplated(issue, config)) continue;
-          if (!judge) {
-            refusals.push({ issue, decision: judgeOnlyRefusal(context) });
-            await findInReview(raw.team?.id);
-            continue;
+          if (guardFields) {
+            const why = protectedChangeWhy(before, change, config);
+            if (why) guarded.push({ issue: before, why });
           }
-          let verdicts: Verdict[] = [];
-          if (config.key) {
+          if (!completing) continue;
+          const after: GateIssue = {
+            ...before,
+            title: change.newTitle ?? before.title,
+            description: change.newDescription ?? before.description,
+          };
+          // A call that renames and closes at once is judged as the ticket it was.
+          const templated =
+            isTemplated(before, config) || isTemplated(after, config);
+          if (!templated) continue;
+          let comments: GateComment[] = [];
+          if (judge || config.overrideUsers?.length) {
             const c = await call("get_issue_comments", {
               issueId: raw.id,
               first: 100,
             });
+            comments = (c.comments || []).map((x: LinearJson) => ({
+              body: x.body || "",
+              createdAt: x.createdAt || "",
+              user: x.user ?? null,
+              botActor: x.botActor ?? null,
+              externalUser: x.externalUser ?? null,
+              onBehalfOf: x.onBehalfOf ?? null,
+            }));
+          }
+          let verdicts: Verdict[] = [];
+          if (config.key) {
             verdicts = readVerdicts(
-              (c.comments || []).map((x: LinearJson) => x.body || ""),
+              comments.map((x) => x.body),
               config.key,
             );
-          } else {
+          } else if (judge) {
             logger.error(
               `${label}: OPS_VERDICT_HMAC_KEY is not set, no verdict can be trusted`,
             );
           }
-          const decision = decideDone(issue, verdicts, config);
+          const override = standingOverride(after, comments, verdicts, config);
+          if (override) {
+            logger.info(
+              `${label}: allowed ${after.identifier} on the override by ${override.userId} at ${override.at}`,
+            );
+            continue;
+          }
+          if (!judge) {
+            refusals.push({
+              issue: after,
+              decision: judgeOnlyRefusal(context),
+            });
+            await findInReview(raw.team?.id);
+            continue;
+          }
+          const decision = decideDone(after, verdicts, config, true);
           if (decision.action === "refuse") {
-            refusals.push({ issue, decision });
+            refusals.push({ issue: after, decision });
             await findInReview(raw.team?.id);
           } else {
             logger.info(
-              `${label}: allowed ${issue.identifier}, ${decision.why}`,
+              `${label}: allowed ${after.identifier}, ${decision.why}`,
             );
           }
         }
@@ -430,9 +721,9 @@ export function createDoneGateCallToolMiddleware(
               {
                 type: "text",
                 text:
-                  "Refused: the gateway could not check the judge verdict for this Done change " +
+                  "Refused: the gateway could not check this change against the Done gate " +
                   `(${error instanceof Error ? error.message : String(error)}). ` +
-                  "Move the ticket to In Review instead and stop; the judge moves passing tickets to Done.",
+                  "If you were closing the ticket, move it to In Review instead and stop; the judge moves passing tickets to Done.",
               },
             ],
             isError: true,
@@ -445,8 +736,11 @@ export function createDoneGateCallToolMiddleware(
         return handler(request, context);
       }
 
-      if (!refusals.length) return handler(request, context);
-      const text = refusalText(refusals, inReview);
+      if (!refusals.length && !guarded.length) return handler(request, context);
+      const text = [
+        ...(guarded.length ? [protectedRefusalText(guarded)] : []),
+        ...(refusals.length ? [refusalText(refusals, inReview)] : []),
+      ].join("\n");
       // info and error reach the pod log at LOG_LEVEL=info; warn does not.
       if (config.mode === "report") {
         logger.info(

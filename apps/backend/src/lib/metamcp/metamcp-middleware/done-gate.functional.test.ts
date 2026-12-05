@@ -10,6 +10,7 @@ import {
   DoneGateConfig,
   doneGateConfigFromEnv,
   isJudgeCaller,
+  markerTemplated,
   readVerdicts,
   signPayload,
 } from "./done-gate.functional";
@@ -68,7 +69,9 @@ const text = (o: unknown) => ({
 });
 
 // A Linear backend: answers the gate's own reads, records the real update.
-const linear = (iss = issue(), comments: string[] = []) =>
+// A comment is a body string, or the full shape Linear returns.
+type FakeComment = string | Record<string, unknown>;
+const linear = (iss = issue(), comments: FakeComment[] = []) =>
   vi.fn(async (req: CallToolRequest) => {
     switch (req.params.name) {
       case "linear__list_workflow_states":
@@ -76,7 +79,11 @@ const linear = (iss = issue(), comments: string[] = []) =>
       case "linear__get_issue":
         return text({ issue: iss });
       case "linear__get_issue_comments":
-        return text({ comments: comments.map((body) => ({ body })) });
+        return text({
+          comments: comments.map((c) =>
+            typeof c === "string" ? { body: c } : c,
+          ),
+        });
       default:
         return { content: [{ type: "text", text: "updated" }] };
     }
@@ -394,5 +401,314 @@ describe("done gate judge keys", () => {
       doneGateConfigFromEnv({ OPS_DONE_GATE_JUDGE_KEYS: "ops-judge, judge 2" })
         .judgeKeys,
     ).toEqual(["ops-judge", "judge 2"]);
+  });
+});
+
+// Rename-then-close: a templated ticket keeps what the gate recognises it by.
+describe("done gate protected fields", () => {
+  const judgeCtx: MetaMCPHandlerContext = {
+    ...context,
+    clientMethod: "api_key",
+    clientName: "ops-judge",
+  };
+  const workerCtx: MetaMCPHandlerContext = {
+    ...context,
+    clientMethod: "api_key",
+    clientName: "ops-worker",
+  };
+  const judged = (over: Partial<DoneGateConfig> = {}) =>
+    config({ judgeKeys: ["ops-judge"], ...over });
+  // What prepare_month.py writes: the template heading, then the closing section.
+  const MARKED =
+    "## Monthly Payments & Payables\n\nOwner: Dan | Due by: calendar day 8\n\n- [ ] Pay bills";
+  const call = (name: string, args: Record<string, unknown>) =>
+    ({
+      method: "tools/call",
+      params: { name, arguments: args },
+    }) as CallToolRequest;
+  const bulk = (update: Record<string, unknown>, ids = ["OPS-717"]) =>
+    call("linear__bulk_update_issues", { issueIds: ids, update });
+  const wrote = (h: ReturnType<typeof linear>, name: string) =>
+    h.mock.calls.some((c) => c[0].params.name === name);
+  const refusedText = (r: { content: unknown[] }) =>
+    (r.content[0] as { text: string }).text;
+
+  it("refuses a rename that drops the monthly title, in bulk, single and save calls", async () => {
+    for (const req of [
+      bulk({ title: "Payables done" }),
+      call("linear__update_issue", { id: "OPS-717", title: "Payables done" }),
+      call("linear__save_issue", { id: "OPS-717", title: "Payables done" }),
+    ]) {
+      clearDoneGateCache();
+      const h = linear(issue({ description: MARKED }));
+      const r = await gate(judged())(h)(req, workerCtx);
+      expect(r.isError).toBe(true);
+      expect(isRefused(r)).toBe(true);
+      expect(refusedText(r)).toContain('renames it to "Payables done"');
+      expect(h).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("refuses a rename to another prefix even when the template text stays", async () => {
+    const h = linear(issue({ description: MARKED }));
+    const r = await gate(judged())(h)(
+      bulk({ title: "2026-11 Monthly Payments & Payables" }),
+      workerCtx,
+    );
+    expect(r.isError).toBe(true);
+    expect(updated(h)).toBe(false);
+  });
+
+  it("refuses a move out of OPS, a trash and a delete", async () => {
+    const cases: Array<[CallToolRequest, string]> = [
+      [bulk({ teamId: "team-inf" }), "moves it out of the OPS team"],
+      [bulk({ trashed: true }), "moves it to the trash"],
+      [call("linear__delete_issue", { id: "OPS-717" }), "deletes it"],
+      [call("linear__delete_issues", { ids: ["OPS-717"] }), "deletes it"],
+    ];
+    for (const [req, why] of cases) {
+      clearDoneGateCache();
+      const h = linear();
+      const r = await gate(judged())(h)(req, workerCtx);
+      expect(r.isError).toBe(true);
+      expect(refusedText(r)).toContain(why);
+      expect(h).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("refuses rename and Done in the same call, judging the ticket it was", async () => {
+    const h = linear(issue(), [verdictComment()]);
+    const r = await gate(judged())(h)(
+      toDone("st-done", ["OPS-717"], { title: "Payables" }),
+      workerCtx,
+    );
+    expect(r.isError).toBe(true);
+    const msg = refusedText(r);
+    expect(msg).toContain('renames it to "Payables"');
+    expect(msg).toContain("only the judge may move it to a completed state");
+    expect(updated(h)).toBe(false);
+  });
+
+  it("still gates Done on a ticket renamed earlier, by its template text", async () => {
+    const h = linear(issue({ title: "Payables done", description: MARKED }));
+    const r = await gate(judged())(h)(toDone(), workerCtx);
+    expect(r.isError).toBe(true);
+    expect(refusedText(r)).toContain("only the judge may move it");
+  });
+
+  it("refuses stripping the template text from a ticket already renamed", async () => {
+    const h = linear(issue({ title: "Payables done", description: MARKED }));
+    const r = await gate(judged())(h)(
+      bulk({ description: "- [x] Pay bills" }),
+      workerCtx,
+    );
+    expect(r.isError).toBe(true);
+    expect(refusedText(r)).toContain("removes the template heading");
+  });
+
+  it("allows ordinary edits: description, comments, due date, a month fix in the title", async () => {
+    const reqs = [
+      bulk({ description: MARKED.replace("- [ ]", "- [x]") }),
+      bulk({
+        description: "- [x] Pay bills, evidence https://drive.google.com/x",
+      }),
+      call("linear__create_comment", { issueId: "OPS-717", body: "Paid." }),
+      bulk({ dueDate: "2026-12-12" }),
+      bulk({ title: "2026-12: Monthly Payments & Payables" }),
+      bulk({
+        title: "2026-11: Monthly Payments & Payables",
+        stateId: "st-review",
+      }),
+    ];
+    for (const req of reqs) {
+      clearDoneGateCache();
+      const h = linear(issue({ description: MARKED }));
+      const r = await gate(judged())(h)(req, workerCtx);
+      expect(r.isError).toBeUndefined();
+      expect(wrote(h, req.params.name)).toBe(true);
+    }
+  });
+
+  it("leaves untemplated tickets open to renames, moves and deletes", async () => {
+    for (const req of [
+      bulk({ title: "Something else", teamId: "team-inf" }),
+      call("linear__delete_issue", { id: "OPS-900" }),
+    ]) {
+      const h = linear(
+        issue({ title: "Renew registered agent", description: "notes" }),
+      );
+      const r = await gate(judged())(h)(req, workerCtx);
+      expect(r.isError).toBeUndefined();
+    }
+  });
+
+  it("lets the judge key rename, and only logs in report mode", async () => {
+    const j = linear();
+    expect(
+      (await gate(judged())(j)(bulk({ title: "x" }), judgeCtx)).isError,
+    ).toBeUndefined();
+    expect(j).toHaveBeenCalledTimes(1);
+    const w = linear();
+    const r = await gate(judged({ mode: "report" }))(w)(
+      bulk({ title: "x" }),
+      workerCtx,
+    );
+    expect(r.isError).toBeUndefined();
+    expect(updated(w)).toBe(true);
+  });
+
+  it("guards every caller when no judge keys are set", async () => {
+    const h = linear();
+    const r = await gate(config())(h)(bulk({ title: "x" }), judgeCtx);
+    expect(r.isError).toBe(true);
+  });
+
+  it("recognises the generator's template text, not look-alikes", () => {
+    const cfg = { titles: DEFAULT_TEMPLATE_TITLES };
+    expect(markerTemplated(MARKED, cfg)).toBe(true);
+    expect(
+      markerTemplated(
+        "## Payroll\n\n- [ ] Run payroll\n\n## Closing this ticket\n",
+        cfg,
+      ),
+    ).toBe(true);
+    expect(
+      markerTemplated(
+        "## 2026-12 Monthly Operations\n\nParent ticket for recurring monthly financial-close tasks.\n",
+        cfg,
+      ),
+    ).toBe(true);
+    expect(
+      markerTemplated(
+        "## Coinbase Monthly Sync (all 5 entities)\n\nOwner: Dan | Coverage: full ticket month",
+        cfg,
+      ),
+    ).toBe(true);
+    // An ad hoc ticket opening with a template heading, and the prep ticket.
+    expect(markerTemplated("## Payroll\n\nOne-off fix.", cfg)).toBe(false);
+    expect(
+      markerTemplated(
+        "## Prepare 2026-12 Operations\n\nOwner: Dan\n\n## Closing this ticket",
+        cfg,
+      ),
+    ).toBe(false);
+    expect(
+      markerTemplated(
+        "## Monthly Security Audit\n\nOwner: Dan | Coverage: 2026-12",
+        cfg,
+      ),
+    ).toBe(false);
+  });
+});
+
+// Dan overrules the judge with his own comment.
+describe("done gate override", () => {
+  const DAN = "0fc0fdcd-c006-4d6b-b32d-f28454d17d6e";
+  const workerCtx: MetaMCPHandlerContext = {
+    ...context,
+    clientMethod: "api_key",
+    clientName: "ops-worker",
+  };
+  const withOverride = (over: Partial<DoneGateConfig> = {}) =>
+    config({ judgeKeys: ["ops-judge"], overrideUsers: [DAN], ...over });
+  const failing = verdictComment({
+    verdict: "fail",
+    judged_at: "2026-12-04T12:00:00+00:00",
+  });
+  const said = (body: string, at: string, user: Record<string, unknown>) => ({
+    body,
+    createdAt: at,
+    user,
+  });
+  const dan = { id: DAN, name: "Dan Bryan", email: "dan@example.com" };
+
+  it("lets any caller close on Dan's override newer than the failing verdict", async () => {
+    const h = linear(issue(), [
+      said(
+        "override: the judge cannot read this portal",
+        "2026-12-04T13:00:00Z",
+        dan,
+      ),
+      failing,
+    ]);
+    const r = await gate(withOverride())(h)(toDone(), workerCtx);
+    expect(r.isError).toBeUndefined();
+    expect(updated(h)).toBe(true);
+  });
+
+  it("ignores an override older than the newest failure", async () => {
+    for (const later of [
+      verdictComment({
+        verdict: "fail",
+        judged_at: "2026-12-04T14:00:00+00:00",
+      }),
+      said("Judge: not done yet.\n- box", "2026-12-04T14:00:00Z", {
+        id: "judge-app",
+      }),
+    ]) {
+      clearDoneGateCache();
+      const h = linear(issue(), [
+        later,
+        said("Override: close it", "2026-12-04T13:00:00Z", dan),
+        failing,
+      ]);
+      const r = await gate(withOverride())(h)(toDone(), workerCtx);
+      expect(r.isError).toBe(true);
+      expect(updated(h)).toBe(false);
+    }
+  });
+
+  it("checks the author by user id, never the name, and never an app comment", async () => {
+    for (const c of [
+      said("Override: close it", "2026-12-04T13:00:00Z", {
+        id: "someone-else",
+        name: "Dan Bryan",
+      }),
+      said("Override: close it", "2026-12-04T13:00:00Z", {
+        id: DAN,
+        email: "x@oauthapp.linear.app",
+      }),
+      {
+        ...said("Override: close it", "2026-12-04T13:00:00Z", dan),
+        botActor: { id: "app" },
+      },
+      {
+        ...said("Override: close it", "2026-12-04T13:00:00Z", dan),
+        onBehalfOf: { id: DAN },
+      },
+      said("I override this: close it", "2026-12-04T13:00:00Z", dan),
+    ]) {
+      clearDoneGateCache();
+      const h = linear(issue(), [c, failing]);
+      const r = await gate(withOverride())(h)(toDone(), workerCtx);
+      expect(r.isError).toBe(true);
+    }
+  });
+
+  it("honours no override when no override users are configured", async () => {
+    const h = linear(issue(), [
+      said("Override: close it", "2026-12-04T13:00:00Z", dan),
+    ]);
+    const r = await gate(withOverride({ overrideUsers: null }))(h)(
+      toDone(),
+      workerCtx,
+    );
+    expect(r.isError).toBe(true);
+  });
+
+  it("matches Override: in any case, with no verdict at all", async () => {
+    const h = linear(issue(), [
+      said("  OVERRIDE: Dan checked it himself", "2026-12-04T13:00:00Z", dan),
+    ]);
+    const r = await gate(withOverride())(h)(toDone(), workerCtx);
+    expect(r.isError).toBeUndefined();
+  });
+
+  it("reads OPS_DONE_GATE_OVERRIDE_USERS as a comma list", () => {
+    expect(doneGateConfigFromEnv({}).overrideUsers).toBeNull();
+    expect(
+      doneGateConfigFromEnv({ OPS_DONE_GATE_OVERRIDE_USERS: ` ${DAN} ,` })
+        .overrideUsers,
+    ).toEqual([DAN]);
   });
 });

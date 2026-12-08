@@ -234,6 +234,68 @@ export function installTokenRenewal(LinearAuth, source) {
     };
 }
 
+/**
+ * A tool input schema as advertised in tools/list, without the clauses xAI's
+ * API rejects: every `not` (linear-mcp uses it for "at least one of" and "not
+ * both" rules, with property schemas of `false` inside) and any property
+ * schema that is `false`. The server still validates each call against the
+ * full schema, so the rules hold; a client only loses the hint.
+ */
+export function advertisedSchema(schema) {
+  if (Array.isArray(schema)) return schema.map(advertisedSchema);
+  if (!schema || typeof schema !== "object") return schema;
+  const out = {};
+  for (const [key, value] of Object.entries(schema)) {
+    if (key === "not") continue;
+    if (key === "properties" && value && typeof value === "object" && !Array.isArray(value)) {
+      out.properties = {};
+      for (const [name, prop] of Object.entries(value)) {
+        if (prop !== false) out.properties[name] = advertisedSchema(prop);
+      }
+      continue;
+    }
+    out[key] = advertisedSchema(value);
+  }
+  return out;
+}
+
+/**
+ * One stdio line as the client should see it: a tools/list result has each
+ * tool's inputSchema passed through advertisedSchema. Any other line, or one
+ * that does not parse, is returned unchanged.
+ */
+export function advertisedLine(line) {
+  if (typeof line !== "string" || !line.includes('"tools"')) return line;
+  let message;
+  try {
+    message = JSON.parse(line);
+  } catch {
+    return line;
+  }
+  const tools = message?.result?.tools;
+  if (!Array.isArray(tools)) return line;
+  message.result.tools = tools.map((tool) =>
+    tool && typeof tool === "object" && tool.inputSchema
+      ? { ...tool, inputSchema: advertisedSchema(tool.inputSchema) }
+      : tool,
+  );
+  return JSON.stringify(message) + (line.endsWith("\n") ? "\n" : "");
+}
+
+/** Rewrite tools/list replies on their way out of the stdio transport. */
+export function installAdvertisedSchemas(stream = process.stdout) {
+  const write = stream.write.bind(stream);
+  stream.write = (chunk, ...rest) => {
+    if (typeof chunk === "string") return write(advertisedLine(chunk), ...rest);
+    if (Buffer.isBuffer(chunk) && chunk.includes('"tools"')) {
+      const line = chunk.toString("utf8");
+      const next = advertisedLine(line);
+      return write(next === line ? chunk : next, ...rest);
+    }
+    return write(chunk, ...rest);
+  };
+}
+
 async function main() {
   const packageBuild = new URL("./node_modules/@kkaminsk/linear-mcp/build/", import.meta.url);
 
@@ -282,6 +344,11 @@ async function main() {
     const data = await originalCreateIssue.call(this, input);
     return data?.issueCreate ?? data;
   };
+
+  // xAI rejects `not` and `false` property schemas in tool parameters, so a
+  // Grok session that loads create_comment failed its turn. Advertise the
+  // schemas without them; validation of each call is unchanged.
+  installAdvertisedSchemas();
 
   const { runCli } = await import(new URL("index.js", packageBuild));
   await runCli();

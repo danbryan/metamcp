@@ -7,6 +7,8 @@ import { test } from "node:test";
 
 process.env.LINEAR_MCP_SERVE_IMPORT_ONLY = "1";
 const {
+  advertisedLine,
+  advertisedSchema,
   createTokenSource,
   installTokenRenewal,
   mintToken,
@@ -251,4 +253,44 @@ test("installTokenRenewal swaps the package client to the new token", async () =
   oauth.config = { type: "oauth" };
   assert.equal(await oauth.ensureAuthenticatedClient(), "client:tok-1");
   assert.equal(oauth.swaps, 0);
+});
+
+test("advertised schemas drop not clauses and false property schemas, keep the rest", () => {
+  const schema = {
+    type: "object",
+    properties: {
+      body: { type: "string" },
+      issueId: { type: "string" },
+      gone: false,
+      nested: { type: "object", properties: { a: { type: "string" } }, not: { required: ["a"] } },
+    },
+    required: ["body"],
+    additionalProperties: false,
+    not: { properties: { issueId: false, parentId: false } },
+  };
+  assert.deepEqual(advertisedSchema(schema), {
+    type: "object",
+    properties: {
+      body: { type: "string" },
+      issueId: { type: "string" },
+      nested: { type: "object", properties: { a: { type: "string" } } },
+    },
+    required: ["body"],
+    additionalProperties: false,
+  });
+  assert.equal(schema.not.properties.issueId, false, "the input is not modified");
+});
+
+test("only tools/list replies are rewritten on the wire", () => {
+  const list = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 2,
+    result: { tools: [{ name: "linear_create_comment", inputSchema: { type: "object", not: { required: ["x"] } } }] },
+  }) + "\n";
+  const out = advertisedLine(list);
+  assert.ok(out.endsWith("\n"));
+  assert.deepEqual(JSON.parse(out).result.tools[0].inputSchema, { type: "object" });
+  const call = JSON.stringify({ jsonrpc: "2.0", id: 3, result: { content: [{ type: "text", text: '{"tools": 1, "not": 2}' }] } }) + "\n";
+  assert.equal(advertisedLine(call), call);
+  assert.equal(advertisedLine("not json with \"tools\"\n"), "not json with \"tools\"\n");
 });

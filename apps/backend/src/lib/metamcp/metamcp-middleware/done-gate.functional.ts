@@ -479,6 +479,9 @@ export function protectedRefusalText(
 
 interface IssueCall {
   tool: (name: string) => string;
+  /** The same read under the other naming: the Linear server's real tools are `linear_<name>`, exposed by override
+   * as `<name>`, so a call to a name the namespace does not have (`linear__save_issue`) arrives here unmapped. */
+  altTool: (name: string) => string;
   ids: string[];
   stateId: string | null;
   stateName: string | null;
@@ -520,6 +523,8 @@ function issueCall(request: CallToolRequest): IssueCall | null {
   const str = (v: unknown) => (typeof v === "string" ? v : null);
   const call: IssueCall = {
     tool: (name: string) => `${parsed.serverName}__${prefix}${name}`,
+    altTool: (name: string) =>
+      `${parsed.serverName}__${prefix ? "" : "linear_"}${name}`,
     ids,
     stateId: stateId ? String(stateId) : null,
     stateName,
@@ -571,14 +576,29 @@ export function createDoneGateCallToolMiddleware(
       const setsState = !!(change.stateId || change.stateName);
       if (!guardFields && !setsState) return handler(request, context);
 
-      const call = async (name: string, args: Record<string, unknown>) => {
-        const r = await handler(
+      const unknownTool = (e: unknown) =>
+        /Unknown tool/.test(e instanceof Error ? e.message : String(e));
+      const send = (tool: string, args: Record<string, unknown>) =>
+        handler(
           {
             method: "tools/call",
-            params: { name: change.tool(name), arguments: args },
+            params: { name: tool, arguments: args },
           } as CallToolRequest,
           context,
         );
+      const call = async (name: string, args: Record<string, unknown>) => {
+        // The gate's own reads skip the override mapping, so the name the caller used decides which form reaches
+        // the server. Try the other form before giving up, so a misnamed update still gets a real check.
+        let r: CallToolResult;
+        try {
+          r = await send(change.tool(name), args);
+          if (r.isError && unknownTool(JSON.stringify(r.content))) {
+            r = await send(change.altTool(name), args);
+          }
+        } catch (error) {
+          if (!unknownTool(error)) throw error;
+          r = await send(change.altTool(name), args);
+        }
         if (r.isError) {
           throw new Error(
             `${name}: ${JSON.stringify(r.content).slice(0, 200)}`,

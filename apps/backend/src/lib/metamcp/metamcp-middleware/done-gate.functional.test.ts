@@ -685,6 +685,69 @@ describe("done gate override", () => {
     }
   });
 
+  // OPS-852, 2026-12-08: the gateway's Linear tools are really `linear_<name>`, exposed as `<name>` by override.
+  // A worker called `linear__save_issue`, which no namespace has, so it reached the gate unmapped and the gate's own
+  // read went to `linear__get_issue`, which the server does not have either: "could not check ... Unknown tool".
+  const realNames = (iss = issue(), comments: FakeComment[] = []) => {
+    const inner = linear(iss, comments);
+    return vi.fn(async (req: CallToolRequest) => {
+      const name = req.params.name;
+      if (!name.startsWith("linear__linear_")) {
+        if (name === "linear__save_issue" || name.startsWith("linear__"))
+          throw new Error(`Unknown tool: ${name}`);
+      }
+      return inner({
+        ...req,
+        params: {
+          ...req.params,
+          name: name.replace("linear__linear_", "linear__"),
+        },
+      } as CallToolRequest);
+    });
+  };
+  const saveIssue = (args: Record<string, unknown>) =>
+    ({
+      method: "tools/call",
+      params: { name: "linear__save_issue", arguments: args },
+    }) as CallToolRequest;
+
+  it("checks a call to a tool the server lacks under the real names, then lets the server answer", async () => {
+    const h = realNames(issue(), [verdictComment()]);
+    const r = await gate(config())(h)(
+      saveIssue({ id: "OPS-717", stateId: "st-done" }),
+      context,
+    ).catch((e: Error) => ({ thrown: e.message }));
+    expect(r).toEqual({ thrown: "Unknown tool: linear__save_issue" });
+    const names = h.mock.calls.map((c) => c[0].params.name);
+    expect(names).toContain("linear__linear_get_issue");
+    expect(names).toContain("linear__linear_list_workflow_states");
+  });
+
+  it("still refuses a misnamed close of a templated ticket with no verdict", async () => {
+    const h = realNames(issue(), []);
+    const r = await gate(config())(h)(
+      saveIssue({ id: "OPS-717", stateId: "st-done" }),
+      context,
+    );
+    expect(r.isError).toBe(true);
+    expect(JSON.stringify(r.content)).not.toContain("could not check");
+  });
+
+  it("keeps the gate's reads working when the caller used the real name", async () => {
+    const h = realNames(issue(), [verdictComment()]);
+    const r = await gate(config())(h)(
+      {
+        method: "tools/call",
+        params: {
+          name: "linear__linear_bulk_update_issues",
+          arguments: { issueIds: ["OPS-717"], update: { stateId: "st-done" } },
+        },
+      } as CallToolRequest,
+      context,
+    );
+    expect(r.isError).toBeUndefined();
+  });
+
   it("honours no override when no override users are configured", async () => {
     const h = linear(issue(), [
       said("Override: close it", "2026-12-04T13:00:00Z", dan),

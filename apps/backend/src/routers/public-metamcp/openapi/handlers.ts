@@ -25,6 +25,11 @@ import { mcpServerPool } from "../../../lib/metamcp/mcp-server-pool";
 import { createAccessLogCallToolMiddleware } from "../../../lib/metamcp/metamcp-middleware/access-log.functional";
 import { createDoneGateCallToolMiddleware } from "../../../lib/metamcp/metamcp-middleware/done-gate.functional";
 import {
+  createOpsJudgeCallToolMiddleware,
+  createOpsJudgeListToolsMiddleware,
+  isOpsJudgeNamespace,
+} from "../../../lib/metamcp/metamcp-middleware/ops-judge-tool-policy.functional";
+import {
   createFilterCallToolMiddleware,
   createFilterListToolsMiddleware,
 } from "../../../lib/metamcp/metamcp-middleware/filter-tools.functional";
@@ -303,6 +308,23 @@ export const createOriginalCallToolHandler = (): CallToolHandler => {
       maxTotalTimeout,
     };
 
+    // Unlike MCP's cold route, the bridge normally dispatches by server
+    // prefix alone. Require an advertised raw tool in the Judge namespace.
+    if (isOpsJudgeNamespace(context.namespaceUuid)) {
+      let cursor: string | undefined;
+      let found = false;
+      do {
+        const page = await targetSession.client.request(
+          { method: "tools/list", params: { cursor } },
+          ListToolsResultSchema,
+          mcpRequestOptions,
+        );
+        found = page.tools.some((tool) => tool.name === originalToolName);
+        cursor = page.nextCursor;
+      } while (!found && cursor);
+      if (!found) throw new Error(`Unknown tool: ${name}`);
+    }
+
     const callOnce = (session: ConnectedClient) =>
       session.client.request(
         {
@@ -431,6 +453,7 @@ export const createMiddlewareEnabledHandlers = (
   const listToolsWithMiddleware = compose(
     createToolOverridesListToolsMiddleware({ cacheEnabled: true }),
     createFilterListToolsMiddleware({ cacheEnabled: true }),
+    createOpsJudgeListToolsMiddleware(),
     // Add more middleware here as needed
     // createLoggingMiddleware(),
     // createRateLimitingMiddleware(),
@@ -440,6 +463,7 @@ export const createMiddlewareEnabledHandlers = (
     // Same access line and Done gate as the MCP transports, so the OpenAPI
     // route is not a way around either.
     createAccessLogCallToolMiddleware(),
+    createOpsJudgeCallToolMiddleware(),
     createFilterCallToolMiddleware({
       cacheEnabled: true,
       customErrorMessage: (toolName, reason) =>

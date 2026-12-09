@@ -41,6 +41,10 @@ import { createAccessLogCallToolMiddleware } from "./metamcp-middleware/access-l
 import { createAuditingMiddleware } from "./metamcp-middleware/auditing.functional";
 import { createDoneGateCallToolMiddleware } from "./metamcp-middleware/done-gate.functional";
 import {
+  createOpsJudgeCallToolMiddleware,
+  createOpsJudgeListToolsMiddleware,
+} from "./metamcp-middleware/ops-judge-tool-policy.functional";
+import {
   createFilterCallToolMiddleware,
   createFilterListToolsMiddleware,
 } from "./metamcp-middleware/filter-tools.functional";
@@ -821,6 +825,7 @@ export const createServer = async (
       persistentCacheOnListTools: true,
     }),
     createFilterListToolsMiddleware({ cacheEnabled: true }),
+    createOpsJudgeListToolsMiddleware(),
     // Add more middleware here as needed
     // createLoggingMiddleware(),
     // createRateLimitingMiddleware(),
@@ -831,6 +836,7 @@ export const createServer = async (
     createAccessLogCallToolMiddleware(),
     // Records every call (incl. denied) to the Live Logs store.
     createAuditingMiddleware(),
+    createOpsJudgeCallToolMiddleware(),
     createFilterCallToolMiddleware({
       cacheEnabled: true,
       customErrorMessage: (toolName, reason) =>

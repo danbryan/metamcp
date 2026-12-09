@@ -20,6 +20,10 @@ import {
   CallToolMiddleware,
   ListToolsMiddleware,
 } from "./functional-middleware";
+import {
+  isOpsJudgeNamespace,
+  OPS_JUDGE_QBO_QUERY,
+} from "./ops-judge-tool-policy.functional";
 
 /**
  * Configuration for the tool overrides middleware
@@ -197,6 +201,10 @@ class ToolOverridesCache {
 // Global cache instance
 const toolOverridesCache = new ToolOverridesCache();
 
+function isRawOpsJudgeQuery(toolName: string, namespaceUuid: string): boolean {
+  return toolName === OPS_JUDGE_QBO_QUERY && isOpsJudgeNamespace(namespaceUuid);
+}
+
 /**
  * Get tool overrides from database with caching
  */
@@ -299,6 +307,10 @@ async function applyToolOverrides(
   await Promise.allSettled(
     tools.map(async (tool) => {
       try {
+        if (isRawOpsJudgeQuery(tool.name, namespaceUuid)) {
+          overriddenTools.push(tool);
+          return;
+        }
         // The client policy owns Fantastical's truthful public metadata.
         // Namespace mappings must not rename or weaken that boundary.
         if (isReservedFantasticalName(tool.name)) {
@@ -406,6 +418,12 @@ export async function mapOverrideNameToOriginal(
   namespaceUuid: string,
   useCache: boolean = true,
 ): Promise<string> {
+  // In the Judge namespace the one QBO name denotes the raw tool, not a
+  // reverse mapping that could resolve it to a different upstream tool.
+  if (isRawOpsJudgeQuery(toolName, namespaceUuid)) {
+    return toolName;
+  }
+
   // Reject reserved-prefix variants before any reverse lookup. The sole
   // canonical qualified tool is passed through unchanged.
   if (isReservedFantasticalName(toolName)) {

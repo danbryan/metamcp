@@ -783,12 +783,16 @@ interface DispatcherTimeouts {
  * `timeouts` bounds a hung or stalled upstream. `bodyTimeout` is undici's idle
  * timeout (reset on every received chunk), not a total-duration cap, so it
  * does not sever a legitimately long-lived-but-active SSE stream.
+ *
+ * HTTP/2 stays off for the reason given in `http-dispatcher.ts`; the global
+ * dispatcher set there does not apply to a request that names its own.
  */
 export const createPinnedAgent = (
   addresses: string[],
   timeouts: DispatcherTimeouts = {},
 ): Agent =>
   new Agent({
+    allowH2: false,
     connect: { lookup: pinnedLookup(addresses) },
     ...(timeouts.headersTimeout !== undefined
       ? { headersTimeout: timeouts.headersTimeout }

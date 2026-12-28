@@ -32,6 +32,12 @@ metadata and static research-kind/control guidance. It never returns the saved
 question, context or financial results. The record is persisted CFO research, not
 a native call-bound task. Strict question/context verification remains the default.
 
+`research_get` also accepts the single fixed selector `latest`. This is a
+read-only identity/status lookup with the same small five-field receipt. It
+returns no question, context or findings. Read the actual ID to confirm the
+original question and retrieve private results. Cancellation and retry reject
+`latest` and always require an actual ID. Follow-ups need no host history cache.
+
 Only one generic outbox item per request is written to the existing shared Tia
 outbox. Its deterministic ID survives a crash between spool and DB commit. No
 figures, question text or evidence links enter generic notices. Details stay in

@@ -145,6 +145,17 @@ class CFOTests(unittest.TestCase):
         Path(cfo.DATA).write_text("from pathlib import Path\nSECTIONS=('overview','cash')\nSTATE=Path(" + repr(str(state)) + ")\ndef query(root,section):\n p=root/'manifest.json'\n p.write_text(str(int(p.read_text())+1))\n return {'schema_version':1,'as_of':'2026-12-28T00:00:00Z','coverage':{},'sources':[],'cash':{}}\n")
         self.assertEqual(cfo.query("cash")["status"], "blocked")
 
+    def test_one_manifest_change_retries_then_accepts_stable_reads(self):
+        state = self.root / 'mutable-once'
+        state.mkdir()
+        (state / 'manifest.json').write_text('0')
+        stamp = repr(cfo.now())
+        Path(cfo.DATA).write_text("from pathlib import Path\nSECTIONS=('overview','cash')\nSTATE=Path(" + repr(str(state)) + ")\ncalls=0\ndef query(root,section):\n global calls\n calls+=1\n if calls==1: (root/'manifest.json').write_text('1')\n return {'schema_version':1,'as_of':" + stamp + ",'coverage':{'status':'complete'},'sources':[],'cash':{'calls':calls}}\n")
+        result = cfo.query('cash')
+        self.assertEqual(result['status'], 'observed')
+        self.assertEqual(result['evidence']['cash']['calls'], 3)
+        self.assertEqual(result['read']['cash']['calls'], 4)
+
     def test_plan_and_scenario_are_not_computed_by_the_adapter(self):
         for section in ("plan", "scenario"):
             result = cfo.query(section)

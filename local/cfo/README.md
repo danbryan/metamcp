@@ -73,6 +73,8 @@ policy and actual installed-section questions before the restart/private-card
 journey. It never turns off the real Mac or uses real push credentials. Physical
 phone UI, microphone and APNs are not inferred from this signed-client proof.
 
-Rollback: disable only the CFO server mappings and roll back its ConfigMap and
-mounts through cluster-apply. Preserve the private research database and source
-observations. Do not restore the whole gateway database over unrelated changes.
+Rollback: disable only the CFO server mappings or revert its ConfigMap/tool
+metadata through scoped cluster-apply. Preserve the private research database,
+financial observations and a compatible whole-reader bundle. Do not repin the
+obsolete 086a212 reader against the new explicit-null forecast packet. Do not
+restore the whole gateway database over unrelated changes.

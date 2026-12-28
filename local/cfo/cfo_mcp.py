@@ -82,7 +82,7 @@ def text(maximum=2000):
 
 def tools():
     return [
-        {"name": "query", "description": "Read installed household financial evidence now: overview, coverage, cash (or cash_flow), spending, wealth, tax, risks, sources, health, transactions, obligations, reconciliation or producer_health. Returns the exact selected stored read plus dated overview evidence, per-source coverage and uncertainty. comparison uses returned matching periods. plan/scenario return underlying evidence only, not invented calculations. Book cash is NOT available bank cash; book checks are not independent bank reconciliation. No network collection or financial actions.",
+        {"name": "query", "description": "Read installed household financial evidence now: overview, coverage, cash (or cash_flow), spending, wealth, tax, risks, sources, health, transactions, obligations, reconciliation or producer_health. Returns the exact selected stored read plus dated overview evidence, per-source coverage and uncertainty. comparison uses returned matching periods. plan/scenario include stored conditional cash subsets when present, never a complete forecast or payment clearance. Keep alternative payments separate and missing deposits, earmarks and accounts explicit. Book cash is NOT available bank cash; book checks are not independent bank reconciliation. No network collection or financial actions.",
          "inputSchema": schema({"section": {"type": "string", "enum": list(SECTIONS)}}, ["section"]),
          "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}},
         {"name": "research_start", "description": "Persist a deeper financial question and prior conversation context for asynchronous read-only research. When the user explicitly asks to get back or report back later, save the question even when evidence is missing; the saved result can explain blocked sources. Do not replace that later-work request with only a present-tense query or refusal. Return immediately with a request ID. Stable request_key deduplicates retries. Only a generic completion notice goes to Tia's existing private outbox; retrieve details using research_get. No payments, transfers or external messages.",
@@ -166,7 +166,7 @@ def query(section):
         if stale:
             uncertainty.append("The observation or at least one source is stale. Do not describe stale inputs as current.")
         if section in ("plan", "scenario"):
-            uncertainty.append("This is underlying evidence only. No complete plan or scenario is calculated by this endpoint. Do not invent missing figures or improvement drivers.")
+            uncertainty.append("No complete plan or scenario is calculated by this endpoint. Stored conditional subsets may be present; preserve their assumptions, dates, missing inputs and separate accounts. They are not spendable surplus or payment clearance. Never fund them with unknown income or add mutually exclusive payment alternatives.")
         if section == "comparison":
             uncertainty.append("Use only returned matching period comparisons, their dates, basis and drivers. Unreconciled or no-data periods do not establish an improvement in household finances.")
         return {"status": "stale" if stale else "partial" if partial else "observed", "section": section,

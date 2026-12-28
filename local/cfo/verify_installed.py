@@ -47,7 +47,11 @@ def main():
     accounts = [row for report in household.get("reconciliation", []) for row in report.get("accounts", [])]
     statuses = Counter(row.get("status", "unknown") for row in accounts)
     observations = cash.get("bank_observations", {}).get("observations", [])
+    bundle_names = ('cfo-data', 'coverage_data.py', 'live_inputs.py', 'verification_data.py', 'fixture_alerts.py', 'activity_data.py')
+    bundle_files = {name: hashlib.sha256((args.data.parent / name).read_bytes()).hexdigest() for name in bundle_names}
+    bundle_sha256 = hashlib.sha256(json.dumps(bundle_files, sort_keys=True).encode()).hexdigest()
     evidence = {"release_sha256": hashlib.sha256(args.data.read_bytes()).hexdigest(),
+                "release_bundle_sha256": bundle_sha256, "release_file_sha256": bundle_files,
                 "reads": results, "all_matched": all(row["matches_installed_read"] for row in results),
                 "installed_source_limits": {
                     "coverage_status": overview["coverage"].get("status"),

@@ -78,11 +78,14 @@ def validate(name, args):
 
 def query(section):
     """Only fixed read commands. Never propagate command errors or environment."""
-    command = SECTIONS[section]
+    # overview is the common dated evidence envelope; section-specific CLI
+    # outputs intentionally omit coverage and sources.
+    command = "overview"
     try:
         with tempfile.TemporaryFile() as output:
             result = subprocess.run([sys.executable, DATA, command], stdout=output,
-                                    stderr=subprocess.DEVNULL, timeout=TIMEOUT, check=False)
+                                    stderr=subprocess.DEVNULL, timeout=TIMEOUT, check=False,
+                                    env={**os.environ, "HOME": str(HOME)})
             output.seek(0)
             raw = output.read(LIMIT + 1)
         if result.returncode or len(raw) > LIMIT:
@@ -94,13 +97,20 @@ def query(section):
         age = (dt.datetime.now(dt.timezone.utc) - stamp).total_seconds()
         if age < -300:
             raise ValueError("Future observation")
-        stale = age > 86400
+        sources = value.get("sources", [])
+        if isinstance(sources, dict):
+            sources = list(sources.values())
+        stale = age > 86400 or any(isinstance(s, dict) and s.get("stale") is True for s in sources)
+        coverage = value.get("coverage", {})
+        partial = isinstance(coverage, dict) and coverage.get("status") in ("partial", "missing", "degraded")
         uncertainty = ["Posted book amounts are not bank-available funds. Entities must remain separate; intercompany flows are not household income."]
         if stale:
-            uncertainty.append("The observation is older than 24 hours. Do not describe it as current.")
-        if section in ("plan", "comparison", "scenario", "obligations"):
-            uncertainty.append("This is underlying evidence only. No complete plan, period comparison, scenario or obligation schedule is calculated by this endpoint. Do not invent missing figures or improvement drivers.")
-        return {"status": "stale" if stale else "observed", "section": section,
+            uncertainty.append("The observation or at least one source is stale. Do not describe stale inputs as current.")
+        if section in ("plan", "scenario", "obligations"):
+            uncertainty.append("This is underlying evidence only. No complete plan, scenario or obligation schedule is calculated by this endpoint. Do not invent missing figures or improvement drivers.")
+        if section == "comparison":
+            uncertainty.append("Use only returned matching period comparisons, their dates, basis and drivers. Unreconciled or no-data periods do not establish an improvement in household finances.")
+        return {"status": "stale" if stale else "partial" if partial else "observed", "section": section,
                 "retrieved_at": now(), "stale": stale, "uncertainty": uncertainty, "evidence": value}
     except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
         return {"status": "blocked", "section": section, "retrieved_at": now(),
@@ -202,10 +212,10 @@ def work_once():
                     continue
                 c.execute("UPDATE jobs SET status='running' WHERE id=? AND status IN ('queued','running')", (row["id"],))
                 c.commit()
-                evidence = {section: query(section) for section in ("overview", "cash_flow", "spending", "wealth", "tax")}
+                evidence = {"overview": query("overview")}
                 status = "blocked" if any(v["status"] == "blocked" for v in evidence.values()) else "complete"
                 result = {"as_of": now(), "evidence": evidence,
-                          "uncertainty": ["This gathers authorized source evidence, not a completed year-over-year calculation. Check matching period coverage before answering. No financial actions taken."]}
+                          "uncertainty": ["This gathers authorized source evidence, not a completed tax or investment investigation. Use returned matching period calculations only. Missing tax and investment inputs remain blocked. No financial actions taken."]}
                 c.execute("UPDATE jobs SET status=?,result=? WHERE id=? AND status='running'", (status, json.dumps(result), row["id"]))
                 c.commit()
                 row = c.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone()

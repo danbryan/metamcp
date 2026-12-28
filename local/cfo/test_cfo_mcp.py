@@ -56,7 +56,7 @@ class CFOTests(unittest.TestCase):
         r = cfo.query("comparison")
         self.assertEqual(r["status"], "stale")
         self.assertTrue(r["stale"])
-        self.assertIn("No complete plan", r["uncertainty"][-1])
+        self.assertIn("matching period comparisons", r["uncertainty"][-1])
 
     def test_timeout_sanitized(self):
         import subprocess

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Private CFO query bridge. No financial mutations or arbitrary command inputs."""
 import concurrent.futures
+from contextlib import contextmanager
 import datetime as dt
 import fcntl
 import hashlib
@@ -117,6 +118,7 @@ def query(section):
                 "uncertainty": ["Financial source unavailable, invalid or timed out. No figures verified."], "evidence": None}
 
 
+@contextmanager
 def db():
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(ROOT, 0o700)
@@ -125,7 +127,11 @@ def db():
     connection.row_factory = sqlite3.Row
     connection.execute("CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, request_key TEXT UNIQUE, question TEXT, context TEXT, status TEXT, created TEXT, result TEXT, notified INTEGER DEFAULT 0, alert_id TEXT)")
     connection.commit()
-    return connection
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
 
 
 def get_job(connection, identifier):

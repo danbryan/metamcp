@@ -27,6 +27,11 @@ leave research blocked and retryable. This is evidence collection for Tia to
 interpret, not an autonomous tax or investment analyst. It cannot fill missing
 source coverage or create a valid investment-performance comparison from books.
 
+The optional `research_start` receipt mode returns only ID, status, creation
+metadata and static research-kind/control guidance. It never returns the saved
+question, context or financial results. The record is persisted CFO research, not
+a native call-bound task. Strict question/context verification remains the default.
+
 Only one generic outbox item per request is written to the existing shared Tia
 outbox. Its deterministic ID survives a crash between spool and DB commit. No
 figures, question text or evidence links enter generic notices. Details stay in

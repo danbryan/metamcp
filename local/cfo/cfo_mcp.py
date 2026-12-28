@@ -147,6 +147,8 @@ def get_job(connection, identifier):
     result.pop("alert_id")
     result.pop("notified")
     result["result"] = json.loads(result["result"]) if result["result"] else None
+    result["kind"] = "cfo_research"
+    result["guidance"] = "Persisted CFO research, not a call-bound job or task. Read this ID with cfo__research_get, cancel this research only with cfo__research_cancel, and retry blocked evidence with cfo__research_retry. Report the actual status. No financial actions."
     return result
 
 
@@ -162,7 +164,7 @@ def call(name, args):
             saved = c.execute("SELECT question,context FROM jobs WHERE id=?", (identifier,)).fetchone()
             if args.get("existing") == "receipt":
                 job = get_job(c, identifier)
-                return {key: job[key] for key in ("id", "status", "created")}
+                return {key: job[key] for key in ("id", "status", "created", "kind", "guidance")}
             if (saved["question"], saved["context"]) != (args["question"], args["context"]):
                 raise ValueError("Request key already belongs to different context")
         else:

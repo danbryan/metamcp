@@ -87,6 +87,22 @@ class CFOTests(unittest.TestCase):
         self.assertIn(first["id"], notice["summary"])
         self.assertEqual(os.stat(cfo.ROOT / "research.sqlite").st_mode & 0o777, 0o600)
 
+    def test_new_operation_preserves_cancelled_and_completed_requests(self):
+        for terminal in ("cancelled", "complete"):
+            original = self.start("original-" + terminal)
+            if terminal == "cancelled":
+                cfo.call("research_cancel", {"request_id": original["id"]})
+            else:
+                cfo.work_once()
+            self.assertEqual(cfo.call("research_get", {"request_id": original["id"]})["status"], terminal)
+            fresh = cfo.call("research_start", {"request_key": "fresh-" + terminal,
+                "question": original["question"], "context": "A later explicit user start", "existing": "receipt"})
+            self.assertNotEqual(fresh["id"], original["id"])
+            self.assertEqual(fresh["status"], "queued")
+            saved = cfo.call("research_get", {"request_id": original["id"]})
+            self.assertEqual(saved["status"], terminal)
+            self.assertEqual(saved["context"], original["context"])
+
     def test_receipt_retry_preserves_first_context(self):
         original = self.start()
         receipt = cfo.call("research_start", {"request_key": "same", "question": "COMPARE TAXES AND INVESTMENTS YEAR OVER YEAR", "context": "A later turn with different context", "existing": "receipt"})

@@ -35,6 +35,39 @@ class CFOTests(unittest.TestCase):
     def start(self, key="same"):
         return cfo.call("research_start", {"request_key": key, "question": "Compare taxes and investments year over year", "context": "Prior conversation, synthetic only"})
 
+    def test_latest_lookup_has_no_side_effect_or_synthetic_request(self):
+        with self.assertRaises(ValueError):
+            cfo.call("research_get", {"request_id": "latest"})
+        with cfo.db() as connection:
+            self.assertEqual(connection.execute("SELECT count(*) FROM jobs").fetchone()[0], 0)
+
+    def test_latest_lookup_is_small_metadata_only_then_exact_id_reads_details(self):
+        first = self.start("older")
+        latest = self.start("newer")
+        with cfo.db() as connection:
+            connection.execute("UPDATE jobs SET created=? WHERE id=?", ("2026-01-01T00:00:00+00:00", first["id"]))
+            connection.execute("UPDATE jobs SET created=?,result=? WHERE id=?", ("2026-01-02T00:00:00+00:00", json.dumps({"invented_evidence": "x" * 40000}), latest["id"]))
+        receipt = cfo.call("research_get", {"request_id": "latest"})
+        self.assertEqual(receipt["id"], latest["id"])
+        self.assertEqual(set(receipt), {"id", "status", "created", "kind", "guidance"})
+        self.assertLess(len(json.dumps(receipt)), 16000)
+        self.assertNotIn("question", receipt)
+        self.assertNotIn("context", receipt)
+        self.assertNotIn("result", receipt)
+        saved = cfo.call("research_get", {"request_id": receipt["id"]})
+        self.assertEqual(saved["question"], latest["question"])
+        self.assertEqual(len(saved["result"]["invented_evidence"]), 40000)
+
+    def test_latest_is_never_a_control_target_or_arbitrary_selector(self):
+        job = self.start()
+        for name in ("research_cancel", "research_retry"):
+            with self.assertRaises(ValueError):
+                cfo.call(name, {"request_id": "latest"})
+        for identifier in ("latest; SELECT", "latest-other", "*", "LATEST"):
+            with self.assertRaises(ValueError):
+                cfo.call("research_get", {"request_id": identifier})
+        self.assertEqual(cfo.call("research_get", {"request_id": job["id"]})["status"], "queued")
+
     def test_read_only_query_surface(self):
         t = cfo.tools()[0]
         self.assertTrue(t["annotations"]["readOnlyHint"])

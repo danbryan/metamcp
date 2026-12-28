@@ -45,10 +45,10 @@ def tools():
         {"name": "query", "description": "Read household finances now: overview, cash flow, spending, obligations, wealth, plan, tax, comparison or scenario. Returns dated evidence, coverage and uncertainty. Book cash is NOT available bank cash. No financial actions. Unsupported calculations are unknown, not estimates.",
          "inputSchema": schema({"section": {"type": "string", "enum": list(SECTIONS)}}, ["section"]),
          "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}},
-        {"name": "research_start", "description": "Persist a deeper financial question and prior conversation context for asynchronous read-only research. Return immediately with a request ID. Stable request_key deduplicates retries. Only a generic completion notice goes to Tia's existing private outbox; retrieve details using research_get. No payments, transfers or external messages.",
+        {"name": "research_start", "description": "Persist a deeper financial question and prior conversation context for asynchronous read-only research. When the user explicitly asks to get back or report back later, save the question even when evidence is missing; the saved result can explain blocked sources. Do not replace that later-work request with only a present-tense query or refusal. Return immediately with a request ID. Stable request_key deduplicates retries. Only a generic completion notice goes to Tia's existing private outbox; retrieve details using research_get. No payments, transfers or external messages.",
          "inputSchema": schema({"request_key": text(120), "question": text(), "context": text(4000), "existing": {"type": "string", "enum": ["verify", "receipt"]}}, ["request_key", "question", "context"]),
          "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
-        {"name": "research_get", "description": "Read one persisted CFO research request, its prior context, dated evidence and uncertainty. Follow-ups may use this ID across calls. Missing sources remain blocked; never claim an unavailable year-over-year comparison.",
+        {"name": "research_get", "description": "Read one persisted CFO research request, its prior context, dated evidence and uncertainty. If its ID is unknown after a topic change, new call or restart, use request_id='latest' for a small identity/status lookup, then use the returned actual ID to read its question/context/results. Confirm the original question matches before cancellation or retry. Latest lookup alone contains no findings. Missing sources remain blocked; never claim an unavailable year-over-year comparison.",
          "inputSchema": schema({"request_id": text(32)}, ["request_id"]),
          "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}},
         {"name": "research_cancel", "description": "Cancel one CFO research request and suppress its undelivered generic completion notice. Does not cancel any financial obligation or transaction.",
@@ -73,7 +73,7 @@ def validate(name, args):
             raise ValueError("Invalid text argument")
         if "enum" in p and v not in p["enum"]:
             raise ValueError("Unsupported section")
-    if "request_id" in args and not re.fullmatch(r"[a-f0-9]{32}", args["request_id"]):
+    if "request_id" in args and not (name == "research_get" and args["request_id"] == "latest") and not re.fullmatch(r"[a-f0-9]{32}", args["request_id"]):
         raise ValueError("Invalid request ID")
 
 
@@ -169,6 +169,14 @@ def call(name, args):
                 raise ValueError("Request key already belongs to different context")
         else:
             identifier = args["request_id"]
+            if name == "research_get" and identifier == "latest":
+                row = c.execute("SELECT id FROM jobs ORDER BY created DESC,id DESC LIMIT 1").fetchone()
+                if row is None:
+                    raise ValueError("No saved research request")
+                job = get_job(c, row["id"])
+                receipt = {key: job[key] for key in ("id", "status", "created", "kind", "guidance")}
+                receipt["guidance"] += " This is identity/status only. Read the actual ID to confirm its original question and obtain context/results before a follow-up or control."
+                return receipt
             job = get_job(c, identifier)
             if name == "research_cancel":
                 c.execute("UPDATE jobs SET status='cancelled' WHERE id=?", (identifier,))

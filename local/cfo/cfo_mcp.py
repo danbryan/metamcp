@@ -84,7 +84,11 @@ def query(section):
     command = "overview"
     try:
         with tempfile.TemporaryFile() as output:
-            result = subprocess.run([sys.executable, DATA, command], stdout=output,
+            # The CLI's main holds a writer lock through a full refresh. Its
+            # pure query function reads the atomically replaced manifest without
+            # that lock and needs no writes to the read-only source mount.
+            read_code = "import runpy,json,sys; m=runpy.run_path(sys.argv[1]); print(json.dumps(m['query'](m['STATE'], 'overview')))"
+            result = subprocess.run([sys.executable, "-c", read_code, DATA], stdout=output,
                                     stderr=subprocess.DEVNULL, timeout=TIMEOUT, check=False,
                                     env={**os.environ, "HOME": str(HOME)})
             output.seek(0)
@@ -214,19 +218,27 @@ def work_once():
             rows = c.execute("SELECT * FROM jobs WHERE status IN ('queued','running','complete','blocked') ORDER BY created").fetchall()
             for row in rows:
                 if row["status"] in ("complete", "blocked"):
-                    notify(c, row)
+                    try:
+                        notify(c, row)
+                    except OSError:
+                        c.rollback()
+                        print("cfo: private notice unavailable; retaining for retry", file=sys.stderr, flush=True)
                     continue
                 c.execute("UPDATE jobs SET status='running' WHERE id=? AND status IN ('queued','running')", (row["id"],))
                 c.commit()
                 evidence = {"overview": query("overview")}
-                status = "blocked" if any(v["status"] == "blocked" for v in evidence.values()) else "complete"
+                status = "blocked" if any(v["status"] != "observed" for v in evidence.values()) else "complete"
                 result = {"as_of": now(), "evidence": evidence,
                           "uncertainty": ["This gathers authorized source evidence, not a completed tax or investment investigation. Use returned matching period calculations only. Missing tax and investment inputs remain blocked. No financial actions taken."]}
                 c.execute("UPDATE jobs SET status=?,result=? WHERE id=? AND status='running'", (status, json.dumps(result), row["id"]))
                 c.commit()
                 row = c.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone()
                 if row["status"] != "cancelled":
-                    notify(c, row)
+                    try:
+                        notify(c, row)
+                    except OSError:
+                        c.rollback()
+                        print("cfo: private notice unavailable; retaining for retry", file=sys.stderr, flush=True)
 
 
 def sweep():
@@ -273,10 +285,13 @@ def main():
     threading.Thread(target=sweep, daemon=True).start()
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         for line in sys.stdin:
-            if len(line) > 16384:
-                continue
             try:
-                pool.submit(respond, json.loads(line))
+                message = json.loads(line)
+                if len(line) > 16384 and isinstance(message, dict) and "id" in message:
+                    with WRITE_LOCK:
+                        print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32602, "message": "Request too large"}}), flush=True)
+                    continue
+                pool.submit(respond, message)
             except ValueError:
                 pass
 

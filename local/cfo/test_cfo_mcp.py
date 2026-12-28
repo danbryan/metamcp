@@ -21,7 +21,7 @@ class CFOTests(unittest.TestCase):
                         patch.object(cfo, "DATA", str(self.root / "cfo-data"))]
         for p in self.patches:
             p.start()
-        self.data({"as_of": cfo.now(), "coverage": {"Personal": "partial", "Bryanlabs": "partial"},
+        self.data({"as_of": cfo.now(), "coverage": {"status": "complete", "entities": {"Personal": "observed", "Bryanlabs": "observed"}},
                    "sources": ["synthetic-evidence"], "household": {"book_cash": "123.45", "available_cash": None}})
 
     def tearDown(self):
@@ -30,7 +30,7 @@ class CFOTests(unittest.TestCase):
         self.temp.cleanup()
 
     def data(self, value):
-        Path(cfo.DATA).write_text("import json\nprint(" + repr(json.dumps(value)) + ")\n")
+        Path(cfo.DATA).write_text("import json\nSTATE = None\ndef query(root, section):\n return json.loads(" + repr(json.dumps(value)) + ")\n")
 
     def start(self, key="same"):
         return cfo.call("research_start", {"request_key": key, "question": "Compare taxes and investments year over year", "context": "Prior conversation, synthetic only"})
@@ -47,7 +47,7 @@ class CFOTests(unittest.TestCase):
 
     def test_entities_and_book_basis_unchanged(self):
         r = cfo.call("query", {"section": "overview"})
-        self.assertEqual(set(r["evidence"]["coverage"]), {"Personal", "Bryanlabs"})
+        self.assertEqual(set(r["evidence"]["coverage"]["entities"]), {"Personal", "Bryanlabs"})
         self.assertIsNone(r["evidence"]["household"]["available_cash"])
         self.assertIn("not bank-available", r["uncertainty"][0])
 
@@ -126,6 +126,44 @@ class CFOTests(unittest.TestCase):
         cfo.work_once()
         self.assertEqual(cfo.call("research_get", {"request_id": first["id"]})["status"], "complete")
         self.assertEqual(len(list(cfo.OUTBOX.glob("pending/*.json"))), 1)
+
+    def test_partial_research_is_blocked_and_retryable(self):
+        first = self.start()
+        with patch.object(cfo, "query", return_value={"status": "partial", "evidence": {"coverage": {"status": "partial"}}}):
+            cfo.work_once()
+        self.assertEqual(cfo.call("research_get", {"request_id": first["id"]})["status"], "blocked")
+        self.assertEqual(cfo.call("research_retry", {"request_id": first["id"]})["status"], "queued")
+
+    def test_notice_failure_does_not_block_later_jobs(self):
+        first = self.start()
+        cfo.work_once()
+        second = self.start("second")
+        with cfo.db() as c:
+            c.execute("UPDATE jobs SET notified=0 WHERE id=?", (first["id"],))
+        with patch.object(cfo, "notify", side_effect=OSError("synthetic disk unavailable")):
+            cfo.work_once()
+        self.assertEqual(cfo.call("research_get", {"request_id": second["id"]})["status"], "complete")
+
+    def test_query_does_not_wait_on_refresh_writer_lock(self):
+        lock_path = self.root / "writer.lock"
+        with open(lock_path, "w") as lock:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            Path(cfo.DATA).write_text("import fcntl\nSTATE=None\ndef query(root,section):\n return {\"as_of\": " + repr(cfo.now()) + ", \"coverage\": {}, \"sources\": []}\nif __name__ == '__main__':\n with open(" + repr(str(lock_path)) + ", 'a') as lock:\n  fcntl.flock(lock, fcntl.LOCK_EX)\n")
+            self.assertNotEqual(cfo.query("overview")["status"], "blocked")
+
+    def test_fresh_envelope_does_not_hide_stale_source(self):
+        self.data({"as_of": cfo.now(), "coverage": {"status": "partial"}, "sources": [{"stale": True}]})
+        self.assertEqual(cfo.query("overview")["status"], "stale")
+
+    def test_oversized_request_returns_protocol_error(self):
+        import subprocess
+        request = {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "research_start", "arguments": {"request_key": "x", "question": "x", "context": "x" * 17000}}}
+        result = subprocess.run([cfo.sys.executable, cfo.__file__], input=json.dumps(request) + "\n", text=True, capture_output=True, timeout=10,
+                                env={**os.environ, "CFO_MCP_STATE": str(self.root / "rpc-state"), "CFO_OUTBOX": str(self.root / "rpc-outbox")})
+        reply = json.loads(result.stdout)
+        self.assertEqual(reply["id"], 7)
+        self.assertEqual(reply["error"]["code"], -32602)
 
     def test_unknown_paths_and_mutations_refused(self):
         for tool, args in [("transfer", {}), ("research_get", {"request_id": "../../x"}),

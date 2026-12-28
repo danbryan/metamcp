@@ -87,6 +87,25 @@ class CFOTests(unittest.TestCase):
         self.assertIn(first["id"], notice["summary"])
         self.assertEqual(os.stat(cfo.ROOT / "research.sqlite").st_mode & 0o777, 0o600)
 
+    def test_receipt_retry_preserves_first_context(self):
+        original = self.start()
+        receipt = cfo.call("research_start", {"request_key": "same", "question": "COMPARE TAXES AND INVESTMENTS YEAR OVER YEAR", "context": "A later turn with different context", "existing": "receipt"})
+        self.assertEqual(receipt["id"], original["id"])
+        self.assertEqual(set(receipt), {"id", "status", "created"})
+        saved = cfo.call("research_get", {"request_id": receipt["id"]})
+        self.assertEqual(saved["question"], original["question"])
+        self.assertEqual(saved["context"], original["context"])
+
+    def test_receipt_retry_does_not_return_private_result(self):
+        original = self.start()
+        cfo.work_once()
+        receipt = cfo.call("research_start", {"request_key": "same", "question": "Later wording", "context": "Later context", "existing": "receipt"})
+        self.assertEqual(receipt["id"], original["id"])
+        self.assertEqual(set(receipt), {"id", "status", "created"})
+        self.assertNotIn("result", receipt)
+        with cfo.db() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 1)
+
     def test_idempotency_key_cannot_replace_context(self):
         self.start()
         with self.assertRaises(ValueError):

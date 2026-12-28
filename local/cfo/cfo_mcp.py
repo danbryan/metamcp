@@ -46,7 +46,7 @@ def tools():
          "inputSchema": schema({"section": {"type": "string", "enum": list(SECTIONS)}}, ["section"]),
          "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}},
         {"name": "research_start", "description": "Persist a deeper financial question and prior conversation context for asynchronous read-only research. Return immediately with a request ID. Stable request_key deduplicates retries. Only a generic completion notice goes to Tia's existing private outbox; retrieve details using research_get. No payments, transfers or external messages.",
-         "inputSchema": schema({"request_key": text(120), "question": text(), "context": text(4000)}, ["request_key", "question", "context"]),
+         "inputSchema": schema({"request_key": text(120), "question": text(), "context": text(4000), "existing": {"type": "string", "enum": ["verify", "receipt"]}}, ["request_key", "question", "context"]),
          "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}},
         {"name": "research_get", "description": "Read one persisted CFO research request, its prior context, dated evidence and uncertainty. Follow-ups may use this ID across calls. Missing sources remain blocked; never claim an unavailable year-over-year comparison.",
          "inputSchema": schema({"request_id": text(32)}, ["request_id"]),
@@ -160,6 +160,9 @@ def call(name, args):
             c.execute("INSERT OR IGNORE INTO jobs(id,request_key,question,context,status,created) VALUES(?,?,?,?,?,?)",
                       (identifier, args["request_key"], args["question"], args["context"], "queued", now()))
             saved = c.execute("SELECT question,context FROM jobs WHERE id=?", (identifier,)).fetchone()
+            if args.get("existing") == "receipt":
+                job = get_job(c, identifier)
+                return {key: job[key] for key in ("id", "status", "created")}
             if (saved["question"], saved["context"]) != (args["question"], args["context"]):
                 raise ValueError("Request key already belongs to different context")
         else:

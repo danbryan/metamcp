@@ -20,12 +20,52 @@ HOME = Path(os.environ.get("CFO_HOME", "/Users/danb"))
 ROOT = Path(os.environ.get("CFO_MCP_STATE", str(HOME / ".local/state/household-cfo/requests")))
 DATA = os.environ.get("CFO_DATA", str(HOME / ".local/bin/cfo-data"))
 OUTBOX = Path(os.environ.get("CFO_OUTBOX", str(HOME / ".tia-outbox")))
-SECTIONS = {"overview": "overview", "cash_flow": "cash", "spending": "spending",
-            "obligations": "risks", "wealth": "wealth", "plan": "overview", "tax": "tax",
-            "comparison": "overview", "scenario": "overview"}
+NATIVE_SECTIONS = ("overview", "coverage", "cash", "spending", "wealth", "tax", "risks",
+                   "sources", "health", "transactions", "obligations", "reconciliation", "producer_health")
+SECTIONS = {name: name for name in NATIVE_SECTIONS}
+SECTIONS.update({"cash_flow": "cash", "comparison": "overview", "plan": "overview", "scenario": "overview"})
 LIMIT = 2 * 1024 * 1024
 TIMEOUT = 20
 WRITE_LOCK = threading.Lock()
+READ_CODE = """
+import json, runpy, sys
+from pathlib import Path
+module = runpy.run_path(sys.argv[1])
+section = sys.argv[2]
+if section not in module['SECTIONS']:
+    raise ValueError('Unsupported installed section')
+root = module['STATE']
+manifest = Path(root) / 'manifest.json' if root is not None else None
+def version():
+    return manifest.read_bytes() if manifest is not None and manifest.exists() else None
+for attempt in range(2):
+    before = version()
+    overview = module['query'](root, 'overview')
+    selected = None if section == 'overview' else module['query'](root, section)
+    if before == version():
+        break
+else:
+    raise ValueError('Stored manifest changed during both read attempts')
+print(json.dumps({'overview': overview, 'read': selected}))
+"""
+
+
+def quality_flags(value):
+    """Propagate explicit source quality, never infer freshness from collector time."""
+    stale, partial = False, False
+    if isinstance(value, dict):
+        stale = value.get('stale') is True or any(value.get(key) == 'stale' for key in ('status', 'source_status'))
+        partial = value.get('complete') is False or any(value.get(key) in ('partial', 'missing', 'degraded', 'failed', 'unknown', 'activity_gap', 'blocked', 'unavailable')
+                      for key in ('status', 'source_status'))
+        children = value.values()
+    elif isinstance(value, list):
+        children = value
+    else:
+        return stale, partial
+    for child in children:
+        child_stale, child_partial = quality_flags(child)
+        stale, partial = stale or child_stale, partial or child_partial
+    return stale, partial
 
 
 def now():
@@ -42,7 +82,7 @@ def text(maximum=2000):
 
 def tools():
     return [
-        {"name": "query", "description": "Read household finances now: overview, cash flow, spending, obligations, wealth, plan, tax, comparison or scenario. Returns dated evidence, coverage and uncertainty. Book cash is NOT available bank cash. No financial actions. Unsupported calculations are unknown, not estimates.",
+        {"name": "query", "description": "Read installed household financial evidence now: overview, coverage, cash (or cash_flow), spending, wealth, tax, risks, sources, health, transactions, obligations, reconciliation or producer_health. Returns the exact selected stored read plus dated overview evidence, per-source coverage and uncertainty. comparison uses returned matching periods. plan/scenario return underlying evidence only, not invented calculations. Book cash is NOT available bank cash; book checks are not independent bank reconciliation. No network collection or financial actions.",
          "inputSchema": schema({"section": {"type": "string", "enum": list(SECTIONS)}}, ["section"]),
          "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}},
         {"name": "research_start", "description": "Persist a deeper financial question and prior conversation context for asynchronous read-only research. When the user explicitly asks to get back or report back later, save the question even when evidence is missing; the saved result can explain blocked sources. Do not replace that later-work request with only a present-tense query or refusal. Return immediately with a request ID. Stable request_key deduplicates retries. Only a generic completion notice goes to Tia's existing private outbox; retrieve details using research_get. No payments, transfers or external messages.",
@@ -79,46 +119,63 @@ def validate(name, args):
 
 def query(section):
     """Only fixed read commands. Never propagate command errors or environment."""
-    # overview is the common dated evidence envelope; section-specific CLI
-    # outputs intentionally omit coverage and sources.
-    command = "overview"
+    # Keep the common envelope alongside the actual installed read.
     try:
+        native = SECTIONS[section]
         with tempfile.TemporaryFile() as output:
             # The CLI's main holds a writer lock through a full refresh. Its
             # pure query function reads the atomically replaced manifest without
             # that lock and needs no writes to the read-only source mount.
-            read_code = "import runpy,json,sys; m=runpy.run_path(sys.argv[1]); print(json.dumps(m['query'](m['STATE'], 'overview')))"
-            result = subprocess.run([sys.executable, "-c", read_code, DATA], stdout=output,
+            result = subprocess.run([sys.executable, "-c", READ_CODE, DATA, native], stdout=output,
                                     stderr=subprocess.DEVNULL, timeout=TIMEOUT, check=False,
                                     env={**os.environ, "HOME": str(HOME)})
             output.seek(0)
-            raw = output.read(LIMIT + 1)
-        if result.returncode or len(raw) > LIMIT:
+            raw = output.read(2 * LIMIT + 1025)
+        if result.returncode or len(raw) > 2 * LIMIT + 1024:
             raise ValueError("Invalid data response")
-        value = json.loads(raw)
+        bundle = json.loads(raw)
+        value, selected = bundle["overview"], bundle["read"]
         if not isinstance(value, dict) or not all(k in value for k in ("as_of", "coverage", "sources")):
             raise ValueError("Missing evidence envelope")
+        if value.get("schema_version") != 1:
+            raise ValueError("Unsupported overview schema")
+        if len(json.dumps(value).encode()) > LIMIT or len(json.dumps(selected).encode()) > LIMIT:
+            raise ValueError("Stored read exceeds its independent limit")
+        if native != "overview":
+            if not isinstance(selected, dict) or selected.get("schema_version") != 1:
+                raise ValueError("Unsupported selected read schema")
+            if selected.get("as_of") != value["as_of"]:
+                raise ValueError("Source changed between stored reads")
+        missing = native != "overview" and selected.get(native) is None
         stamp = dt.datetime.fromisoformat(str(value["as_of"]).replace("Z", "+00:00"))
         age = (dt.datetime.now(dt.timezone.utc) - stamp).total_seconds()
         if age < -300:
             raise ValueError("Future observation")
-        sources = value.get("sources", [])
-        if isinstance(sources, dict):
-            sources = list(sources.values())
-        stale = age > 86400 or any(isinstance(s, dict) and s.get("stale") is True for s in sources)
+        source_stale, source_partial = quality_flags(value)
+        read_stale, read_partial = quality_flags(selected)
+        stale = age > 86400 or source_stale or read_stale
         coverage = value.get("coverage", {})
-        partial = isinstance(coverage, dict) and coverage.get("status") in ("partial", "missing", "degraded")
-        uncertainty = ["Posted book amounts are not bank-available funds. Entities must remain separate; intercompany flows are not household income."]
+        partial = missing or section in ("plan", "scenario") or source_partial or read_partial or not isinstance(coverage, dict) or coverage.get("status") not in ("complete", "observed")
+        uncertainty = ["Posted book amounts are not bank-available funds. Entities must remain separate; intercompany flows are not household income.",
+                       "Global as_of and collector times do not refresh source artifacts. Preserve each dataset's observation dates, source status, stale flags and unknowns."]
+        if missing:
+            uncertainty.append("The requested section has no stored data. The dated overview explains available coverage; do not invent a section result.")
+        uncertainty.extend(["Observed bills, invoices and patterns do not establish bank withdrawal dates or a complete cash forecast.",
+                            "Observed book postings and matched book activity are not independent bank reconciliation, verified bank-feed mapping or monthly-close acceptance.",
+                            "Producer observations and fixture acknowledgments are not delivered operational alerts or proof of another owner's completion."])
         if stale:
             uncertainty.append("The observation or at least one source is stale. Do not describe stale inputs as current.")
-        if section in ("plan", "scenario", "obligations"):
-            uncertainty.append("This is underlying evidence only. No complete plan, scenario or obligation schedule is calculated by this endpoint. Do not invent missing figures or improvement drivers.")
+        if section in ("plan", "scenario"):
+            uncertainty.append("This is underlying evidence only. No complete plan or scenario is calculated by this endpoint. Do not invent missing figures or improvement drivers.")
         if section == "comparison":
             uncertainty.append("Use only returned matching period comparisons, their dates, basis and drivers. Unreconciled or no-data periods do not establish an improvement in household finances.")
         return {"status": "stale" if stale else "partial" if partial else "observed", "section": section,
-                "retrieved_at": now(), "stale": stale, "uncertainty": uncertainty, "evidence": value}
-    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
-        return {"status": "blocked", "section": section, "retrieved_at": now(),
+                "native_section": native, "retrieved_at": now(), "stale": stale,
+                "uncertainty": uncertainty, "read": None if missing else selected,
+                "read_is_evidence": native == "overview", "evidence": value}
+    except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
+        return {"status": "blocked", "section": section, "native_section": SECTIONS.get(section),
+                "retrieved_at": now(), "stale": None, "read": None, "read_is_evidence": False,
                 "uncertainty": ["Financial source unavailable, invalid or timed out. No figures verified."], "evidence": None}
 
 

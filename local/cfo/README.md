@@ -7,18 +7,36 @@ backup. Only Full, Operations, AI-Setup and their interactive-agent mirrors gain
 these tools. Restricted factory identities are not changed.
 
 `query` accepts a fixed section enum, never a command, SQL, entity override or
-financial action. It reuses cfo-data's complete dated overview, preserving legal
-entity separation, coverage, comparison periods, posted basis and source refs.
-Unsupported plans, scenarios, available cash and tax/wealth inputs remain unknown.
+financial action. All thirteen installed stored reads are supported: overview,
+coverage, cash, spending, wealth, tax, risks, sources, health, transactions,
+obligations, reconciliation and producer_health. Legacy cash_flow, comparison,
+plan and scenario names remain accepted; the latter two are underlying evidence,
+not newly computed plans or scenarios. Legal entities, dates, coverage, source
+references and per-account bank observations remain intact. Unknown forecasts,
+valuation/performance and tax inputs never become invented figures.
 
 The deployed cfo-data CLI's main holds a writer lock through a complete refresh.
 To keep spontaneous questions responsive, the bridge imports that same executable
-in an isolated bounded Python child and calls its existing pure `query(STATE,
-'overview')` function. This reads the atomically replaced manifest, never invokes
-refresh/check/backup/restore and needs no writes. Code and financial observations
+in an isolated bounded Python child and calls its existing pure `query` function
+for the overview and selected stored section. Manifest bytes must remain stable
+across both reads, with one retry; differing read epochs are rejected. This never
+invokes refresh/check/backup/restore and needs no writes. Code and financial observations
 are mounted read-only. This is a deliberate integration adaptation to the CLI
 entry point, not a copied calculation. If that function contract changes, queries
-fail closed. The gateway requires no copied QBO credentials.
+fail closed. The entire immutable CLI/sibling-module release is mounted together,
+not a lone executable. The gateway requires no copied QBO credentials.
+
+The response retains the original overview in `evidence` and the actual selected
+native wrapper in `read`. Overview aliases use `read_is_evidence=true` and a null
+`read`, so the envelope is not duplicated. Overview and selected read each have
+a separate 2 MiB bound. A missing selected payload retains dated evidence with
+partial status; incompatible schemas or unstable reads are blocked. Explicit
+nested stale, unknown and incomplete quality remains conservative.
+
+`verify_installed.py --data <immutable-release>/cfo-data` compares all thirteen
+actual reads against the bridge without collecting sources or printing amounts,
+account names or private source payloads. It emits only schema/status/count
+acceptance evidence.
 
 Research stores the original question/context in private SQLite on the persistent
 gateway home. Multiple stdio sessions share a process lock; interrupted running
@@ -50,6 +68,10 @@ is needed for deployment verification.
 Tests: `python3 -m unittest discover -s local/cfo -v`.
 Scratch signed-phone and silent streamed-speech proof lives in Tia's
 `deploy/cfo-harness/prove.py`. Use synthetic data only for research tests.
+`--mac-offline --voice` adds a per-test Mac-unreachable alias, tailnet/LAN deny
+policy and actual installed-section questions before the restart/private-card
+journey. It never turns off the real Mac or uses real push credentials. Physical
+phone UI, microphone and APNs are not inferred from this signed-client proof.
 
 Rollback: disable only the CFO server mappings and roll back its ConfigMap and
 mounts through cluster-apply. Preserve the private research database and source

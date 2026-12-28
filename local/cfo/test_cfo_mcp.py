@@ -12,6 +12,9 @@ cfo = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cfo)
 
 
+STORED_READS = ('overview', 'coverage', 'cash', 'spending', 'wealth', 'tax', 'risks', 'sources', 'health', 'transactions', 'obligations', 'reconciliation', 'producer_health')
+
+
 class CFOTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -30,7 +33,8 @@ class CFOTests(unittest.TestCase):
         self.temp.cleanup()
 
     def data(self, value):
-        Path(cfo.DATA).write_text("import json\nSTATE = None\ndef query(root, section):\n return json.loads(" + repr(json.dumps(value)) + ")\n")
+        value = {"schema_version": 1, **value}
+        Path(cfo.DATA).write_text("import json\nSTATE = None\nSECTIONS = " + repr(STORED_READS) + "\ndef query(root, section):\n value = json.loads(" + repr(json.dumps(value)) + ")\n if section == 'overview': return value\n return {'schema_version':value['schema_version'],'as_of':value.get('as_of'),section:value.get('household',{}).get(section,value.get(section))}\n")
 
     def start(self, key="same"):
         return cfo.call("research_start", {"request_key": key, "question": "Compare taxes and investments year over year", "context": "Prior conversation, synthetic only"})
@@ -77,6 +81,79 @@ class CFOTests(unittest.TestCase):
                 cfo.call("query", {"section": bad})
         with self.assertRaises(ValueError):
             cfo.call("query", {"section": "overview", "entity": "other", "shell": "id"})
+
+    def test_every_installed_section_uses_its_actual_stored_read(self):
+        value = {"as_of": cfo.now(), "coverage": {"status": "partial"},
+                 "sources": [{"source": "synthetic-v6", "observed_at": "2026-12-01T00:00:00Z"}],
+                 "risks": ["synthetic-only"], "health": {"runs": {"fixture": {"status": "failed"}}},
+                 "household": {name: {"marker": name, "observed_at": "2026-11-30T00:00:00Z"}
+                               for name in cfo.NATIVE_SECTIONS if name not in ("overview", "coverage", "sources", "risks", "health")}}
+        value["household"]["transactions"] = {"fixture": {"records": [{"id": "synthetic-posting"}], "complete": False, "reconciled": False}}
+        self.data(value)
+        self.assertEqual(cfo.NATIVE_SECTIONS, STORED_READS)
+        for section in STORED_READS:
+            with self.subTest(section=section):
+                result = cfo.call("query", {"section": section})
+                self.assertEqual(result["status"], "partial")
+                self.assertEqual(result["native_section"], section)
+                if section != "overview":
+                    self.assertEqual(result["read"][section], value["household"].get(section, value.get(section)))
+                selected = result["evidence"] if result["read_is_evidence"] else result["read"]
+                self.assertEqual(selected["as_of"], result["evidence"]["as_of"])
+                self.assertEqual(result["evidence"]["sources"], value["sources"])
+        self.assertFalse(cfo.query("transactions")["read"]["transactions"]["fixture"]["reconciled"])
+        self.assertIn("not independent bank reconciliation", " ".join(cfo.query("reconciliation")["uncertainty"]))
+
+    def test_native_schema_mismatch_blocks_but_missing_data_keeps_dated_coverage(self):
+        self.data({"schema_version": 2, "as_of": cfo.now(), "coverage": {}, "sources": []})
+        self.assertEqual(cfo.query("reconciliation")["status"], "blocked")
+        stamp = cfo.now()
+        self.data({"as_of": stamp, "coverage": {}, "sources": [], "household": {"reconciliation": None}})
+        result = cfo.query("reconciliation")
+        self.assertEqual(result["status"], "partial")
+        self.assertIsNone(result["read"])
+        self.assertEqual(result["evidence"]["as_of"], stamp)
+
+    def test_overview_is_not_duplicated_and_selected_reads_have_independent_limits(self):
+        self.data({"as_of": cfo.now(), "coverage": {"status": "complete"}, "sources": [],
+                   "household": {"cash": {"padding": "x" * 1200000}}})
+        result = cfo.query("overview")
+        self.assertEqual(result["status"], "observed")
+        self.assertTrue(result["read_is_evidence"])
+        self.assertIsNone(result["read"])
+        self.assertEqual(cfo.query("cash")["status"], "observed")
+
+    def test_selected_quality_and_unknown_coverage_cannot_look_fresh_complete(self):
+        self.data({"as_of": cfo.now(), "coverage": {"status": "complete"}, "sources": [],
+                   "household": {"reconciliation": [{"stale": True, "status": "unknown"}]}})
+        self.assertEqual(cfo.query("reconciliation")["status"], "stale")
+        self.data({"as_of": cfo.now(), "coverage": {}, "sources": []})
+        self.assertEqual(cfo.query("overview")["status"], "partial")
+
+    def test_selected_only_quality_survives_a_clean_overview(self):
+        for flag, expected in [({'stale': True}, 'stale'), ({'status': 'stale'}, 'stale'),
+                               ({'source_status': 'stale'}, 'stale'), ({'status': 'unknown'}, 'partial'),
+                               ({'complete': False}, 'partial')]:
+            stamp = repr(cfo.now())
+            Path(cfo.DATA).write_text("SECTIONS=('overview','transactions')\nSTATE=None\ndef query(root,section):\n if section=='overview': return {'schema_version':1,'as_of':" + stamp + ",'coverage':{'status':'complete'},'sources':[]}\n return {'schema_version':1,'as_of':" + stamp + ",'transactions':" + repr(flag) + "}\n")
+            self.assertEqual(cfo.query('transactions')['status'], expected)
+
+    def test_same_epoch_manifest_mutation_is_rejected(self):
+        state = self.root / "mutable-state"
+        state.mkdir()
+        (state / "manifest.json").write_text("0")
+        Path(cfo.DATA).write_text("from pathlib import Path\nSECTIONS=('overview','cash')\nSTATE=Path(" + repr(str(state)) + ")\ndef query(root,section):\n p=root/'manifest.json'\n p.write_text(str(int(p.read_text())+1))\n return {'schema_version':1,'as_of':'2026-12-28T00:00:00Z','coverage':{},'sources':[],'cash':{}}\n")
+        self.assertEqual(cfo.query("cash")["status"], "blocked")
+
+    def test_plan_and_scenario_are_not_computed_by_the_adapter(self):
+        for section in ("plan", "scenario"):
+            result = cfo.query(section)
+            self.assertEqual(result["native_section"], "overview")
+            self.assertIn("No complete plan or scenario", result["uncertainty"][-1])
+
+    def test_torn_read_epochs_are_rejected(self):
+        Path(cfo.DATA).write_text("SECTIONS=('overview','cash')\nSTATE=None\ndef query(root,section):\n return {'schema_version':1,'as_of':'2026-12-28T00:00:00Z' if section=='overview' else '2026-12-28T00:01:00Z','coverage':{},'sources':[],'cash':{}}\n")
+        self.assertEqual(cfo.query("cash")["status"], "blocked")
 
     def test_entities_and_book_basis_unchanged(self):
         r = cfo.call("query", {"section": "overview"})
@@ -219,7 +296,7 @@ class CFOTests(unittest.TestCase):
         with open(lock_path, "w") as lock:
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
-            Path(cfo.DATA).write_text("import fcntl\nSTATE=None\ndef query(root,section):\n return {\"as_of\": " + repr(cfo.now()) + ", \"coverage\": {}, \"sources\": []}\nif __name__ == '__main__':\n with open(" + repr(str(lock_path)) + ", 'a') as lock:\n  fcntl.flock(lock, fcntl.LOCK_EX)\n")
+            Path(cfo.DATA).write_text("import fcntl\nSTATE=None\nSECTIONS=('overview',)\ndef query(root,section):\n return {\"schema_version\":1,\"as_of\": " + repr(cfo.now()) + ", \"coverage\": {}, \"sources\": []}\nif __name__ == '__main__':\n with open(" + repr(str(lock_path)) + ", 'a') as lock:\n  fcntl.flock(lock, fcntl.LOCK_EX)\n")
             self.assertNotEqual(cfo.query("overview")["status"], "blocked")
 
     def test_fresh_envelope_does_not_hide_stale_source(self):

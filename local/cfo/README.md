@@ -10,8 +10,10 @@ these tools. Restricted factory identities are not changed.
 financial action. All thirteen installed stored reads are supported: overview,
 coverage, cash, spending, wealth, tax, risks, sources, health, transactions,
 obligations, reconciliation and producer_health. Legacy cash_flow, comparison,
-plan and scenario names remain accepted; the latter two are underlying evidence,
-not newly computed plans or scenarios. Legal entities, dates, coverage, source
+plan and scenario names remain accepted. Stored conditional cash subsets are
+returned when the installed reader supplies them, with assumptions, dated missing
+dependencies and separate accounts. They are not complete forecasts, spendable
+surplus or payment clearance; exclusive card alternatives are never two payments. Legal entities, dates, coverage, source
 references and per-account bank observations remain intact. Unknown forecasts,
 valuation/performance and tax inputs never become invented figures.
 
@@ -72,6 +74,12 @@ Scratch signed-phone and silent streamed-speech proof lives in Tia's
 policy and actual installed-section questions before the restart/private-card
 journey. It never turns off the real Mac or uses real push credentials. Physical
 phone UI, microphone and APNs are not inferred from this signed-client proof.
+`--scenario-reader <release>/cfo-data` evaluates invented inputs with the installed
+pure calculator and exercises all thirteen native reads plus four conditional
+subsets, missing accounts/deposits/earmarks and stale openings. Semantic answers
+are saved separately for explicit review, not inferred from successful transport.
+The Tia host must retain the bounded CFO JSON whole rather than use generic JSON
+row compaction, which can erase scenario IDs and all account rows.
 
 Rollback: disable only the CFO server mappings or revert its ConfigMap/tool
 metadata through scoped cluster-apply. Preserve the private research database,

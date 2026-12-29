@@ -22,7 +22,7 @@
     "db:migrate:dev": "dotenv -e ../../.env.local -- drizzle-kit migrate"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.30.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@repo/trpc": "workspace:*",
     "@repo/zod-types": "workspace:*",
     "@trpc/server": "^11.18.0",
@@ -39,7 +39,7 @@
     "pg": "^8.16.0",
     "shell-quote": "^1.11.0",
     "spawn-rx": "^5.1.2",
-    "undici": "8.10.2",
+    "undici": "8.14.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
